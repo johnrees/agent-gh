@@ -109,6 +109,11 @@ export const machineDoctor = async (
 
   const families = machine.families ?? familyNames().filter((family) => isConfigured(deps.configDir, family, deps.registry));
   for (const family of families) {
+    // A family saved in machine.json that agent-gh no longer has, as glm became gemini.
+    if (!familyNames().includes(family)) {
+      add("FAIL", `login ${family}`, `agent-gh has no ${family} family now; rerun the install line with AGENT_GH_FAMILIES naming current families (${familyNames().join(", ")})`);
+      continue;
+    }
     const usable = loginUsable(deps.configDir, family, deps.nowSeconds());
     add(usable ? "ok" : "FAIL", `login ${family}`, usable ? "usable" : `not logged in; ${RERUN} (or \`agent-gh login ${family}\`)`);
   }

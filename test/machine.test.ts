@@ -523,6 +523,14 @@ test("with a git before config-based hooks, install-shims sets no global hook an
   expect(lines.some((line) => line.startsWith("FAIL"))).toBe(false);
 });
 
+test("doctor names a family machine.json saved that agent-gh no longer has, such as glm, rather than a login that cannot exist", async () => {
+  const { configDir, deps } = machine();
+  writeFileSync(join(configDir, "machine.json"), JSON.stringify({ agent_machine: true, families: ["claude", "glm"] }));
+  const lines = (await machineDoctor({ ...deps, version: "dev", latest: async () => undefined, ssh: () => "refused" })).map(formatLine);
+  expect(lines.find((line) => line.includes("login glm"))).toStartWith("FAIL login glm: agent-gh has no glm family now; rerun the install line with AGENT_GH_FAMILIES");
+  expect(lines.some((line) => line.includes("agent-gh login glm"))).toBe(false);
+});
+
 test("install-shims keeps a private startup file private", () => {
   const { home, deps } = machine();
   chmodSync(join(home, ".zshrc"), 0o600);

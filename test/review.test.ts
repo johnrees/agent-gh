@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Failure } from "../src/failure.ts";
@@ -1798,15 +1798,15 @@ test("the Gemini reviewer runs agy in plan mode with no shell command and no rea
   // `--settings` replaces the user's own allow-list (so nothing they allowed, gh say, reaches the reviewer) and their non-workspace access.
   expect(full).toEqual({
     command: [
-      "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan", "--disable-slash-commands",
-      "--settings", '{"permissions":{"allow":[]},"allowNonWorkspaceAccess":false}',
+      "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan",
+      "--settings", '{"permissions":{"allow":[],"deny":["mcp(*)","read_url(*)"]},"allowNonWorkspaceAccess":false}',
       "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), "-p", ask,
     ],
     stdin: "",
   });
   // `--agent` bills Gemini quota four times over.
   expect(full.command).not.toContain("--agent");
-  expect(sweepCommand(gemini, "xhigh", "agent-gh-sweep-base", "o.md")).toEqual({ command: [...full.command.slice(0, 10), "-p", ask], stdin: "" });
+  expect(sweepCommand(gemini, "xhigh", "agent-gh-sweep-base", "o.md")).toEqual({ command: [...full.command.slice(0, 9), "-p", ask], stdin: "" });
 });
 
 test("the Gemini reviewer's clone holds git's output for each command its prompt names, and none of agy's customizations from the branch", async () => {
@@ -1828,6 +1828,13 @@ test("the Gemini reviewer's clone holds git's output for each command its prompt
   expect(prompt).toContain(`- \`git diff ${base}...${head}\`: .agent-gh-review/diff.patch`);
   expect(prompt).toContain(`- \`git log ${earlier}..${head}\`: .agent-gh-review/since-log.txt`);
   expect(prompt.trimEnd().endsWith("THE PROMPT")).toBe(true);
+  // A branch that commits the review directory as a symlink cannot make agent-gh write through it.
+  const outside = mkdtempSync(join(repo.home, "outside-"));
+  rmSync(dir, { recursive: true });
+  symlinkSync(outside, dir);
+  await geminiWorkspace(repo.io, repo.dir, "AGAIN", fullOutputs(base, head, undefined));
+  expect(readdirSync(outside)).toEqual([]);
+  expect(readFileSync(join(dir, "prompt.md"), "utf8").trimEnd().endsWith("AGAIN")).toBe(true);
   // An earlier review the branch no longer reaches gets no "since" files.
   expect(fullOutputs(base, head, { head: earlier, reachable: false } as PriorReview).map((output) => output.file)).toEqual(["diff.patch", "log.txt"]);
 });
@@ -1845,7 +1852,17 @@ test("a Gemini review of Claude's work runs agy on a prepared clone and posts ge
     expect(posted(w.fake, `${REPO}/statuses/${HEAD}`)).toEqual([
       { state: "success", context: "agent-review", description: "approved; checks passed: 0 finding(s) by gemini-4-neon at xhigh" },
     ]);
+    const [review] = posted(w.fake, `${REPO}/pulls/12/reviews`) as { body: string }[];
+    expect(parseMarker(review?.body ?? "")).toMatchObject({ reviewer: "gemini", author: "claude", verdict: "approve" });
   }
+});
+
+test("a Gemini sweep runs agy on a clone holding the diff since the base, and prints its answer", async () => {
+  const w = world({ config: { ...EXAMPLE, reviewers: { gemini: { model: "gemini-4-neon" } } }, answer: "No defects found." });
+  await reviewSweep(w.io, {});
+  expect(w.commands.map((entry) => entry.command[0])).toEqual(["agy"]);
+  expect(w.commands[0]?.prepared).toContain("- `git diff agent-gh-sweep-base...HEAD`: .agent-gh-review/diff.patch");
+  expect(w.commands[0]?.prepared).toContain("Review the changes since `agent-gh-sweep-base`");
 });
 
 test("the reviewer process gets its instructions on stdin, in the checkout, without the caller's harness", async () => {

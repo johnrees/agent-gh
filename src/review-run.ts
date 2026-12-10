@@ -1167,10 +1167,11 @@ export const spawnReviewer = async (
 // its allow-list can be widened only by prefix, and git's own flags (`--output`, `grep -O`)
 // write files or run programs. So agent-gh writes the diffs and logs the prompt names into the
 // clone first (`geminiWorkspace`), and agy reads them with its file tools. Its `--settings`
-// replace the user's own allow-list and keep it from reading outside the clone; a command it
-// tries anyway ends the headless run with no answer. Plan mode, no slash commands, the prompt
-// in a file (an argument would meet Linux's 128 KiB limit), and never `--agent`, which bills
-// Gemini quota four times over.
+// replace the user's own allow-list, deny MCP servers and URL fetches, and keep it from
+// reading outside the clone; a command it tries anyway ends the headless run with no answer.
+// agy has no setting that turns off its web search. Plan mode (`--disable-slash-commands`
+// would turn it off), the prompt in a file (an argument would meet Linux's 128 KiB limit),
+// and never `--agent`, which bills Gemini quota four times over.
 const READ_COMMANDS = ["git diff", "git log", "git show"];
 const CODEX_ACCESS = ["-c", 'sandbox_mode="read-only"'];
 const CLAUDE_ACCESS = [
@@ -1179,8 +1180,8 @@ const CLAUDE_ACCESS = [
   "--permission-mode", "dontAsk", "--no-session-persistence",
 ];
 const GEMINI_ACCESS = [
-  "--mode", "plan", "--disable-slash-commands",
-  "--settings", JSON.stringify({ permissions: { allow: [] }, allowNonWorkspaceAccess: false }),
+  "--mode", "plan",
+  "--settings", JSON.stringify({ permissions: { allow: [], deny: ["mcp(*)", "read_url(*)"] }, allowNonWorkspaceAccess: false }),
 ];
 /** Where agent-gh puts the Gemini reviewer's prompt and git output, inside the throwaway clone. */
 export const GEMINI_DIR = ".agent-gh-review";
@@ -1207,7 +1208,8 @@ export const fullOutputs = (mergeBase: string, head: string, prior: PriorReview 
  * commands itself, with no external diff or text conversion.
  */
 export const geminiWorkspace = async (io: ReviewIo, cwd: string, prompt: string, outputs: readonly GitOutput[]): Promise<void> => {
-  for (const name of AGY_CUSTOMIZATIONS) rmSync(join(cwd, name), { recursive: true, force: true });
+  // GEMINI_DIR too: a branch that commits it as a symlink would have agent-gh write outside the clone.
+  for (const name of [...AGY_CUSTOMIZATIONS, GEMINI_DIR]) rmSync(join(cwd, name), { recursive: true, force: true });
   const dir = join(cwd, GEMINI_DIR);
   mkdirSync(dir, { recursive: true });
   const lines: string[] = [];
@@ -1216,7 +1218,7 @@ export const geminiWorkspace = async (io: ReviewIo, cwd: string, prompt: string,
     const flags = command === "diff" || command === "log" ? ["--no-ext-diff", "--no-textconv"] : [];
     const text = await io.git(["-C", cwd, command as string, ...flags, ...rest]);
     if (text === undefined) throw new Failure("reviewing", `could not run git ${output.args.join(" ")} for the gemini reviewer`);
-    writeFileSync(join(dir, output.file), `${text}\n`);
+    writeFileSync(join(dir, output.file), `${text}\n`, { flag: "wx" });
     lines.push(`- \`git ${output.args.join(" ")}\`: ${GEMINI_DIR}/${output.file}`);
   }
   const preamble = [
@@ -1225,7 +1227,7 @@ export const geminiWorkspace = async (io: ReviewIo, cwd: string, prompt: string,
     "Read any other repository file with your file tools.",
     "",
   ];
-  writeFileSync(join(dir, "prompt.md"), `${[...preamble, prompt].join("\n")}\n`);
+  writeFileSync(join(dir, "prompt.md"), `${[...preamble, prompt].join("\n")}\n`, { flag: "wx" });
 };
 
 /** A reviewer's command and what it reads on stdin. */
