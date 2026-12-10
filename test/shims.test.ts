@@ -74,7 +74,7 @@ test("on an agent machine a person's gh reads with the read App's token, and nev
 
 test("the shims' session test agrees with agent-gh's harness table", () => {
   const names = [...new Set(HARNESSES.flatMap((harness) => harness.rules.flat().map((condition) => condition.name))), "AGENT_GH_HARNESS"];
-  const values = [undefined, "", " ", "1", "x", "codex", " codex", "claude"];
+  const values = [undefined, "", " ", "1", "x", "codex", " codex", "claude", "agy"];
   const fn = sessionFunction();
   const cases: Record<string, string>[] = [];
   for (const name of names) for (const value of values) cases.push(value === undefined ? {} : { [name]: value });
@@ -83,6 +83,10 @@ test("the shims' session test agrees with agent-gh's harness table", () => {
     if (a !== undefined) env.CLAUDECODE = a;
     if (b !== undefined) env.CLAUDE_CODE_CHILD_SESSION = b;
     cases.push(env);
+    const agy: Record<string, string> = {};
+    if (a !== undefined) agy.ANTIGRAVITY_AGENT = a;
+    if (b !== undefined) agy.ANTIGRAVITY_CONVERSATION_ID = b;
+    cases.push(agy);
   }
   for (const env of cases) {
     const shell = Bun.spawnSync(["/bin/sh", "-c", `${fn}\nagh_session`], { env }).exitCode === 0;

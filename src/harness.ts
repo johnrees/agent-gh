@@ -333,7 +333,7 @@ export const detectIdentity = (
     return declaredOnly(
       harness,
       env,
-      "agy does not tell shell commands which model runs; start it with the model declared, e.g. `AGENT_GH_MODEL=gemini-4-neon agy --model gemini-4-neon-high`, and restart it after switching models",
+      "agy does not tell shell commands which model runs; start it with the model declared, e.g. `AGENT_GH_MODEL=gemini-4-neon agy --model gemini-4-neon --effort high`, and restart it after switching models or families (`/model`)",
     );
   }
   if (harness !== "claude" && harness !== "pi") {

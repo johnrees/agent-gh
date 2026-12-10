@@ -217,6 +217,8 @@ export const describeClaim = (claim: Claim): string => {
  */
 export const sessionId = (env: Env, random: () => string = () => randomBytes(8).toString("hex")): { readonly id: string; readonly generated: boolean } => {
   for (const name of ["AGENT_GH_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"]) {
+    // agy's conversation id names a session only inside agy's own tools.
+    if (name === "ANTIGRAVITY_CONVERSATION_ID" && env.ANTIGRAVITY_AGENT !== "1") continue;
     const value = env[name]?.trim();
     if (value !== undefined && WORD.test(value)) return { id: value, generated: false };
   }

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type GrantMarker, GRANT_LABEL, grantCommand, grantProblem, parseGrant, validTag } from "./allow.ts";
 import { claimMarkerText, parseClaim, takesOf, withClaimMarker } from "./claim.ts";
@@ -1163,24 +1163,70 @@ export const spawnReviewer = async (
 // The reviewer only reads: agent-gh has already run the checks. Codex runs in its read-only
 // sandbox, set through config: `codex exec review` takes no `-s` (v0.162 refuses it), and
 // `-c` works for both commands. Claude runs restricted to its own settings, with git's read
-// commands the only shell commands it is allowed. agy (Gemini) runs in plan mode with an
-// allow-list of read commands: `--settings` replaces the user's own allow-list, and agy
-// refuses compound commands and redirection outside the workspace, which is the throwaway
-// clone. A denied command ends a headless agy run with no answer, so its list is wider than
-// Claude's and its prompt names it. agy takes its prompt only as `-p`'s value, never on
-// stdin, and never `--agent`, which bills Gemini quota four times over.
+// commands the only shell commands it is allowed. agy (Gemini) gets no shell command at all:
+// its allow-list can be widened only by prefix, and git's own flags (`--output`, `grep -O`)
+// write files or run programs. So agent-gh writes the diffs and logs the prompt names into the
+// clone first (`geminiWorkspace`), and agy reads them with its file tools. Its `--settings`
+// replace the user's own allow-list and keep it from reading outside the clone; a command it
+// tries anyway ends the headless run with no answer. Plan mode, no slash commands, the prompt
+// in a file (an argument would meet Linux's 128 KiB limit), and never `--agent`, which bills
+// Gemini quota four times over.
 const READ_COMMANDS = ["git diff", "git log", "git show"];
-const GEMINI_COMMANDS = [...READ_COMMANDS, "git grep", "git blame", "git status", "ls", "cat", "head", "tail", "wc", "grep"];
-const GEMINI_NOTE = `\n\nYour only shell commands are ${GEMINI_COMMANDS.map((command) => `\`${command}\``).join(", ")}, each run alone (no \`&&\`, \`;\` or pipes); any other command ends this review with no answer. Read files with your file tools.`;
 const CODEX_ACCESS = ["-c", 'sandbox_mode="read-only"'];
 const CLAUDE_ACCESS = [
   "--restricted", "--tools", "Read,Grep,Glob,Bash",
   "--allowedTools", READ_COMMANDS.map((command) => `Bash(${command}:*)`).join(","),
   "--permission-mode", "dontAsk", "--no-session-persistence",
 ];
-const GEMINI_ACCESS = ["--mode", "plan", "--settings", JSON.stringify({ permissions: { allow: GEMINI_COMMANDS.map((command) => `command(${command})`) } })];
+const GEMINI_ACCESS = [
+  "--mode", "plan", "--disable-slash-commands",
+  "--settings", JSON.stringify({ permissions: { allow: [] }, allowNonWorkspaceAccess: false }),
+];
+/** Where agent-gh puts the Gemini reviewer's prompt and git output, inside the throwaway clone. */
+export const GEMINI_DIR = ".agent-gh-review";
+const GEMINI_ASK = `Read ${GEMINI_DIR}/prompt.md in this directory with your file tools and do what it says. You have no shell commands: any you try ends this review with no answer.`;
+/** agy's workspace customizations, hooks among them, which a reviewed branch must not bring. */
+const AGY_CUSTOMIZATIONS = [".agents", ".agent", "_agents", "_agent"];
 
 const agy = (reviewer: Reviewer, effort: Effort): string[] => ["agy", "--model", reviewer.model, "--effort", effort, ...GEMINI_ACCESS];
+
+/** A git command the prompt names, and the file in GEMINI_DIR that holds its output. */
+export type GitOutput = { readonly file: string; readonly args: readonly string[] };
+
+/** The git commands a full review's prompt names: the change, and since an earlier review it can still reach. */
+export const fullOutputs = (mergeBase: string, head: string, prior: PriorReview | undefined): GitOutput[] => [
+  { file: "diff.patch", args: ["diff", `${mergeBase}...${head}`] },
+  { file: "log.txt", args: ["log", `${mergeBase}..${head}`] },
+  ...(prior?.reachable ? [{ file: "since.patch", args: ["diff", `${prior.head}...${head}`] }, { file: "since-log.txt", args: ["log", `${prior.head}..${head}`] }] : []),
+];
+
+/**
+ * Readies a clone for the Gemini reviewer: removes agy's customizations the
+ * branch carries, then writes each git command's output, and the prompt
+ * saying which file holds which, under GEMINI_DIR. agent-gh runs the git
+ * commands itself, with no external diff or text conversion.
+ */
+export const geminiWorkspace = async (io: ReviewIo, cwd: string, prompt: string, outputs: readonly GitOutput[]): Promise<void> => {
+  for (const name of AGY_CUSTOMIZATIONS) rmSync(join(cwd, name), { recursive: true, force: true });
+  const dir = join(cwd, GEMINI_DIR);
+  mkdirSync(dir, { recursive: true });
+  const lines: string[] = [];
+  for (const output of outputs) {
+    const [command, ...rest] = output.args;
+    const flags = command === "diff" || command === "log" ? ["--no-ext-diff", "--no-textconv"] : [];
+    const text = await io.git(["-C", cwd, command as string, ...flags, ...rest]);
+    if (text === undefined) throw new Failure("reviewing", `could not run git ${output.args.join(" ")} for the gemini reviewer`);
+    writeFileSync(join(dir, output.file), `${text}\n`);
+    lines.push(`- \`git ${output.args.join(" ")}\`: ${GEMINI_DIR}/${output.file}`);
+  }
+  const preamble = [
+    "You have no shell commands. Where the instructions below name a git command, read its output from the file given here instead:",
+    ...lines,
+    "Read any other repository file with your file tools.",
+    "",
+  ];
+  writeFileSync(join(dir, "prompt.md"), `${[...preamble, prompt].join("\n")}\n`);
+};
 
 /** A reviewer's command and what it reads on stdin. */
 export type Invocation = { readonly command: string[]; readonly stdin: string };
@@ -1191,7 +1237,8 @@ export const fullCommand = (reviewer: Reviewer, effort: Effort, files: { readonl
     return { command: ["codex", "exec", "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "--output-schema", files.schema, "-o", files.out, "-"], stdin: prompt };
   }
   const json = ["--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA)];
-  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), ...json, "-p", prompt + GEMINI_NOTE], stdin: "" };
+  // The Gemini reviewer reads its prompt from the clone (geminiWorkspace).
+  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), ...json, "-p", GEMINI_ASK], stdin: "" };
   return { command: ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...json, ...CLAUDE_ACCESS], stdin: prompt };
 };
 
@@ -1201,7 +1248,7 @@ export const sweepCommand = (reviewer: Reviewer, effort: Effort, base: string, o
   if (reviewer.family === "codex") {
     return { command: ["codex", "exec", "review", "--base", base, "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "-o", out], stdin: "" };
   }
-  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), "-p", sweepPrompt(base) + GEMINI_NOTE], stdin: "" };
+  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), "-p", GEMINI_ASK], stdin: "" };
   return { command: ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...CLAUDE_ACCESS], stdin: sweepPrompt(base) };
 };
 
@@ -1295,7 +1342,8 @@ const answer = async (io: ReviewIo, reviewer: Reviewer, stdout: string, out: str
   try {
     if (reviewer.family === "codex") return parseReview(JSON.parse(await io.readFile(out)));
     const result = record(JSON.parse(stdout));
-    if (typeof result.structured_output === "object") return parseReview(result.structured_output);
+    const structured = result.structured_output;
+    if (typeof structured === "object" && structured !== null && !Array.isArray(structured)) return parseReview(structured);
     return parseReview(JSON.parse(text(reviewer.family === "gemini" ? result.response : result.result)));
   } catch (error) {
     if (error instanceof Failure) throw error;
@@ -1615,7 +1663,10 @@ export const reviewFull = async (io: ReviewIo, options: FullOptions): Promise<vo
     // A fresh clone: the reviewer reads the commit as pushed, never what the checks built or changed.
     const prompt = fullPrompt({ repo: slug(io.repo), pull: target, ticket: tick, mergeBase, head, checklist: config.checklist, checks, blockOn: config.blockOn, prior });
     const { command, stdin } = fullCommand(reviewer, effort, files, prompt);
-    const result = await inClone(io, head, (cwd) => io.runReviewer(command, stdin, cwd), base);
+    const result = await inClone(io, head, async (cwd) => {
+      if (reviewer.family === "gemini") await geminiWorkspace(io, cwd, prompt, fullOutputs(mergeBase, head, prior));
+      return io.runReviewer(command, stdin, cwd);
+    }, base);
     if (result.code !== 0) throw new Failure(stage, `the ${reviewer.family} reviewer exited with ${result.code}`);
     const answered = await answer(io, reviewer, result.stdout, files.out);
     // Each finding's id, in its posted marker and the printed JSON: what `agent-gh reply` answers. New for each review.
@@ -1690,6 +1741,7 @@ export const reviewSweep = async (io: ReviewIo, options: SweepOptions): Promise<
   const result = await inClone(io, head, async (cwd) => {
     if ((await io.git(["-C", cwd, "update-ref", `refs/heads/${SWEEP_BASE}`, baseSha])) === undefined) throw new Failure(stage, `could not give the clone ${base}`);
     const { command, stdin } = sweepCommand(reviewer, effort, SWEEP_BASE, out);
+    if (reviewer.family === "gemini") await geminiWorkspace(io, cwd, sweepPrompt(SWEEP_BASE), [{ file: "diff.patch", args: ["diff", `${SWEEP_BASE}...HEAD`] }]);
     return io.runReviewer(command, stdin, cwd);
   });
   if (result.code !== 0) throw new Failure(stage, `the ${reviewer.family} reviewer exited with ${result.code}`);

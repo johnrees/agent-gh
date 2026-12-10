@@ -45,10 +45,12 @@ test("each harness is detected by the variable it sets", () => {
   expect(detectHarness(AGY)).toBe("agy");
 });
 
-test("ANTIGRAVITY_AGENT without a conversation is a person's terminal, not an agy session", () => {
+test("ANTIGRAVITY_AGENT without a conversation, or a conversation without it, is a person's terminal, not an agy session", () => {
   expect(inAgentSession({ ANTIGRAVITY_AGENT: "1" })).toBe(false);
   expect(personShell({ ANTIGRAVITY_AGENT: "1" })).toBe(true);
+  expect(personShell({ ANTIGRAVITY_CONVERSATION_ID: "c" })).toBe(true);
   expect(inAgentSession(AGY)).toBe(true);
+  expect(detectHarness({ AGENT_GH_HARNESS: "agy" })).toBe("agy");
 });
 
 test("an IDE terminal's CLAUDECODE alone is a person, not an agent", () => {
@@ -111,6 +113,17 @@ test("model ids, vendors, providers, and hosts map to one family", () => {
   expect(familyOfHost("generativelanguage.googleapis.com")).toBe("gemini");
   expect(familyOfHost("api.deepseek.com")).toBe("deepseek");
   expect(familyOfHost("gateway.example.com")).toBeUndefined();
+  // GLM's App is now Gemini's: GLM models have no family.
+  expect(familyOfModel("glm-4.6")).toBeUndefined();
+  expect(familyOfModel("z-ai/glm-4.6")).toBeUndefined();
+  expect(familyOfProvider("zai")).toBeUndefined();
+  expect(familyOfHost("api.z.ai")).toBeUndefined();
+  // Antigravity and Vertex AI serve Claude and others too: the model id decides.
+  expect(familyOfProvider("google-antigravity")).toBeUndefined();
+  expect(familyOfProvider("google-vertex")).toBeUndefined();
+  expect(familyOfModel("google-antigravity/claude-opus-5-5")).toBe("claude");
+  expect(familyOfModel("google-vertex/claude-opus-5-5")).toBe("claude");
+  expect(familyOfModel("google-vertex/llama-9")).toBeUndefined();
 });
 
 test("Claude Code is claude on Anthropic's API, with its effort when set", () => {

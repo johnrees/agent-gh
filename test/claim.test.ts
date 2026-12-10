@@ -93,7 +93,9 @@ test("the label disagrees with the claims when it marks a free issue, or misses 
 test("the session is the harness's own id, AGENT_GH_SESSION first, else a new one", () => {
   expect(sessionId({ CLAUDE_CODE_SESSION_ID: "1a811df7-f1a4", CODEX_THREAD_ID: "t" })).toEqual({ id: "1a811df7-f1a4", generated: false });
   expect(sessionId({ CODEX_THREAD_ID: "thread-9" })).toEqual({ id: "thread-9", generated: false });
-  expect(sessionId({ ANTIGRAVITY_CONVERSATION_ID: "646cbdc7-b361" })).toEqual({ id: "646cbdc7-b361", generated: false });
+  expect(sessionId({ ANTIGRAVITY_AGENT: "1", ANTIGRAVITY_CONVERSATION_ID: "646cbdc7-b361" })).toEqual({ id: "646cbdc7-b361", generated: false });
+  // Outside agy's own tools its conversation id names no session.
+  expect(sessionId({ ANTIGRAVITY_CONVERSATION_ID: "646cbdc7-b361" }, () => "f00d")).toEqual({ id: "f00d", generated: true });
   expect(sessionId({ AGENT_GH_SESSION: "mine", CLAUDE_CODE_SESSION_ID: "c" })).toEqual({ id: "mine", generated: false });
   expect(sessionId({ CLAUDE_CODE_SESSION_ID: "has space" }, () => "f00d")).toEqual({ id: "f00d", generated: true });
 });

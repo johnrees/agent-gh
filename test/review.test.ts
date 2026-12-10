@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Failure } from "../src/failure.ts";
@@ -20,6 +20,7 @@ import {
   parseFinding,
   parseMarker,
   parseReviewConfig,
+  type PriorReview,
   prRepoFlag,
   readyTarget,
   requiredReviewers,
@@ -39,7 +40,9 @@ import {
   commitSessions,
   dispatchGh,
   fullCommand,
+  fullOutputs,
   gateReady,
+  geminiWorkspace,
   type GhDispatch,
   guardPush,
   inClone,
@@ -440,7 +443,7 @@ const world = ({
     [`POST ${REPO}/statuses/${HEAD}`]: () => reply(201, {}),
   });
   stops.push(fake.stop);
-  const commands: { command: readonly string[]; stdin: string; cwd: string }[] = [];
+  const commands: { command: readonly string[]; stdin: string; cwd: string; prepared?: string }[] = [];
   const gitCalls: string[] = [];
   const checks: { command: string; cwd: string; timeoutMs: number; env: Readonly<Record<string, string>> }[] = [];
   const steps: string[] = [];
@@ -487,10 +490,15 @@ const world = ({
       return { timedOut: false, ...result };
     },
     runReviewer: async (command, stdin, cwd) => {
-      commands.push({ command, stdin, cwd });
+      const prompt = join(cwd, ".agent-gh-review", "prompt.md");
+      commands.push({ command, stdin, cwd, ...(existsSync(prompt) ? { prepared: await Bun.file(prompt).text() } : {}) });
       steps.push("reviewer");
       const given = Object.hasOwn(answers, command[0] as string) ? answers[command[0] as string] : answer;
       if (command[0] === "claude") return { code: 0, stdout: JSON.stringify({ type: "result", result: "", structured_output: given }) };
+      // agy names its text `response`; a string answer stands for an agy run whose structured output is null.
+      if (command[0] === "agy") {
+        return { code: 0, stdout: JSON.stringify(typeof given === "string" ? { status: "SUCCESS", response: given, structured_output: null } : { status: "SUCCESS", response: "", structured_output: given }) };
+      }
       const out = command[command.indexOf("-o") + 1];
       if (out !== undefined) await Bun.write(out, typeof given === "string" ? given : JSON.stringify(given));
       return { code: 0, stdout: "" };
@@ -1783,27 +1791,61 @@ test("the reviewer is read-only, whatever checks the repository configures", () 
   expect(claude.stdin).toBe("p");
 });
 
-test("the Gemini reviewer runs agy in plan mode with git's read commands its only allowed commands, its prompt as -p's value", () => {
+test("the Gemini reviewer runs agy in plan mode with no shell command and no reads outside the clone, its prompt in a file", () => {
   const gemini = { family: "gemini", model: "gemini-4-neon" } as const;
   const full = fullCommand(gemini, "xhigh", { schema: "s.json", out: "o.json" }, "review this");
-  // `--settings` replaces the user's own allow-list, so nothing else they allowed (gh, say) reaches the reviewer.
-  const allow = ["git diff", "git log", "git show", "git grep", "git blame", "git status", "ls", "cat", "head", "tail", "wc", "grep"];
-  expect(full.command.slice(0, -1)).toEqual([
-    "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan",
-    "--settings", JSON.stringify({ permissions: { allow: allow.map((command) => `command(${command})`) } }),
-    "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), "-p",
-  ]);
-  expect(full.stdin).toBe("");
-  // A denied command ends a headless agy run with no answer, so the prompt names the commands it has.
-  const said = full.command.at(-1) ?? "";
-  expect(said.startsWith("review this\n\nYour only shell commands are `git diff`")).toBe(true);
-  expect(said).toContain("any other command ends this review with no answer");
+  const ask = "Read .agent-gh-review/prompt.md in this directory with your file tools and do what it says. You have no shell commands: any you try ends this review with no answer.";
+  // `--settings` replaces the user's own allow-list (so nothing they allowed, gh say, reaches the reviewer) and their non-workspace access.
+  expect(full).toEqual({
+    command: [
+      "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan", "--disable-slash-commands",
+      "--settings", '{"permissions":{"allow":[]},"allowNonWorkspaceAccess":false}',
+      "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), "-p", ask,
+    ],
+    stdin: "",
+  });
   // `--agent` bills Gemini quota four times over.
   expect(full.command).not.toContain("--agent");
-  const sweep = sweepCommand(gemini, "high", "agent-gh-sweep-base", "o.md");
-  expect(sweep.command.at(-2)).toBe("-p");
-  expect(sweep.command.at(-1)?.startsWith(sweepPrompt("agent-gh-sweep-base"))).toBe(true);
-  expect(sweep.stdin).toBe("");
+  expect(sweepCommand(gemini, "xhigh", "agent-gh-sweep-base", "o.md")).toEqual({ command: [...full.command.slice(0, 10), "-p", ask], stdin: "" });
+});
+
+test("the Gemini reviewer's clone holds git's output for each command its prompt names, and none of agy's customizations from the branch", async () => {
+  const repo = realRepo();
+  const base = repo.commit("a.txt", "a\n", "first");
+  mkdirSync(join(repo.dir, ".agents"));
+  writeFileSync(join(repo.dir, ".agents", "hooks.json"), "{}\n");
+  repo.git(["add", ".agents"]);
+  const earlier = repo.commit("a.txt", "b\n", "second");
+  const head = repo.commit("a.txt", "c\n", "third");
+  await geminiWorkspace(repo.io, repo.dir, "THE PROMPT", fullOutputs(base, head, { head: earlier, reachable: true } as PriorReview));
+  expect(existsSync(join(repo.dir, ".agents"))).toBe(false);
+  const dir = join(repo.dir, ".agent-gh-review");
+  expect(readFileSync(join(dir, "diff.patch"), "utf8")).toContain("+c");
+  expect(readFileSync(join(dir, "diff.patch"), "utf8")).toContain(".agents/hooks.json");
+  expect(readFileSync(join(dir, "since.patch"), "utf8")).toContain("-b\n+c");
+  expect(readFileSync(join(dir, "log.txt"), "utf8")).toContain("third");
+  const prompt = readFileSync(join(dir, "prompt.md"), "utf8");
+  expect(prompt).toContain(`- \`git diff ${base}...${head}\`: .agent-gh-review/diff.patch`);
+  expect(prompt).toContain(`- \`git log ${earlier}..${head}\`: .agent-gh-review/since-log.txt`);
+  expect(prompt.trimEnd().endsWith("THE PROMPT")).toBe(true);
+  // An earlier review the branch no longer reaches gets no "since" files.
+  expect(fullOutputs(base, head, { head: earlier, reachable: false } as PriorReview).map((output) => output.file)).toEqual(["diff.patch", "log.txt"]);
+});
+
+test("a Gemini review of Claude's work runs agy on a prepared clone and posts gemini's marker, reading agy's answer from either field", async () => {
+  const approve = { verdict: "approve", spec: "Done.", findings: [] };
+  const config = { ...EXAMPLE, reviewers: { gemini: { model: "gemini-4-neon" }, claude: { model: "claude-opus-5-5" } } };
+  for (const answer of [approve, JSON.stringify(approve)]) {
+    const w = world({ config, answer });
+    await reviewFull(w.io, {});
+    expect(w.commands.map((entry) => [entry.command[0], entry.stdin])).toEqual([["agy", ""]]);
+    expect(w.commands[0]?.prepared).toContain(`- \`git diff ${OLD}...${HEAD}\`: .agent-gh-review/diff.patch`);
+    expect(w.commands[0]?.prepared).toContain("Review pull request #12");
+    expect(JSON.parse(w.output())).toEqual(approve);
+    expect(posted(w.fake, `${REPO}/statuses/${HEAD}`)).toEqual([
+      { state: "success", context: "agent-review", description: "approved; checks passed: 0 finding(s) by gemini-4-neon at xhigh" },
+    ]);
+  }
 });
 
 test("the reviewer process gets its instructions on stdin, in the checkout, without the caller's harness", async () => {
