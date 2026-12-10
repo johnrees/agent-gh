@@ -28,6 +28,7 @@ const refusal = (run: () => unknown): string => {
 };
 
 const CLAUDE: Env = { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1" };
+const AGY: Env = { ANTIGRAVITY_AGENT: "1", ANTIGRAVITY_CONVERSATION_ID: "646cbdc7-b361-488c-9b05-cb70162e90c9" };
 const noCodexConfig = () => undefined;
 const identity = (
   env: Env,
@@ -41,6 +42,13 @@ test("each harness is detected by the variable it sets", () => {
   expect(detectHarness({ CODEX_SESSION_ID: "s" })).toBe("codex");
   expect(detectHarness({ PI_SESSION_ID: "p" })).toBe("pi");
   expect(detectHarness({ OPENCODE_TERMINAL: "1" })).toBe("opencode");
+  expect(detectHarness(AGY)).toBe("agy");
+});
+
+test("ANTIGRAVITY_AGENT without a conversation is a person's terminal, not an agy session", () => {
+  expect(inAgentSession({ ANTIGRAVITY_AGENT: "1" })).toBe(false);
+  expect(personShell({ ANTIGRAVITY_AGENT: "1" })).toBe(true);
+  expect(inAgentSession(AGY)).toBe(true);
 });
 
 test("an IDE terminal's CLAUDECODE alone is a person, not an agent", () => {
@@ -87,10 +95,10 @@ test("model ids, vendors, providers, and hosts map to one family", () => {
   expect(familyOfModel("anthropic/claude-sonnet-5")).toBe("claude");
   expect(familyOfModel("gpt-6")).toBe("codex");
   expect(familyOfModel("o3-mini")).toBe("codex");
-  expect(familyOfModel("glm-5.3")).toBe("glm");
-  expect(familyOfModel("z-ai/glm-4.6")).toBe("glm");
-  expect(familyOfModel("zai/glm-4.6")).toBe("glm");
-  expect(familyOfModel("opencode/glm-4.6")).toBe("glm");
+  expect(familyOfModel("gemini-4-neon")).toBe("gemini");
+  expect(familyOfModel("google/gemini-4-neon")).toBe("gemini");
+  expect(familyOfModel("google-vertex/gemini-4-neon")).toBe("gemini");
+  expect(familyOfModel("opencode/gemini-4-neon")).toBe("gemini");
   expect(familyOfModel("deepseek-chat")).toBe("deepseek");
   expect(familyOfModel("openrouter/deepseek/deepseek-r2")).toBe("deepseek");
   expect(familyOfModel("kimi-k2")).toBe("kimi");
@@ -98,9 +106,9 @@ test("model ids, vendors, providers, and hosts map to one family", () => {
   expect(familyOfModel("anthropic/gpt-6")).toBeUndefined();
   expect(familyOfModel("mistral-large")).toBeUndefined();
   expect(familyOfModel("opus")).toBeUndefined();
-  expect(familyOfProvider("zai")).toBe("glm");
+  expect(familyOfProvider("google-gemini-cli")).toBe("gemini");
   expect(familyOfProvider("openrouter")).toBeUndefined();
-  expect(familyOfHost("api.z.ai")).toBe("glm");
+  expect(familyOfHost("generativelanguage.googleapis.com")).toBe("gemini");
   expect(familyOfHost("api.deepseek.com")).toBe("deepseek");
   expect(familyOfHost("gateway.example.com")).toBeUndefined();
 });
@@ -118,26 +126,26 @@ test("Claude Code is claude on Anthropic's API, with its effort when set", () =>
 });
 
 test("Claude Code with another backend publishes as that family", () => {
-  expect(identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic", ANTHROPIC_MODEL: "glm-4.6" })).toEqual({
+  expect(identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://api.moonshot.ai/anthropic", ANTHROPIC_MODEL: "kimi-k2" })).toEqual({
     harness: "claude",
-    family: "glm",
-    model: "glm-4.6",
+    family: "kimi",
+    model: "kimi-k2",
   });
-  expect(identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic" }).family).toBe("glm");
+  expect(identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://api.kimi.com/coding" }).family).toBe("kimi");
   expect(identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic" }).family).toBe("deepseek");
   expect(
-    identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://gateway.example.com", ANTHROPIC_DEFAULT_SONNET_MODEL: "glm-4.6" }).family,
-  ).toBe("glm");
+    identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://gateway.example.com", ANTHROPIC_DEFAULT_SONNET_MODEL: "kimi-k2" }).family,
+  ).toBe("kimi");
 });
 
 test("Claude Code refuses a gateway it cannot place, disagreeing settings, and a bad URL", () => {
   const gateway = refusal(() => identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://gateway.example.com/v1?key=SECRET-7c2" }));
   expect(gateway).toContain("Claude Code talks to gateway.example.com, which serves no single model family");
   expect(gateway).not.toContain("SECRET-7c2");
-  expect(refusal(() => identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic", ANTHROPIC_MODEL: "deepseek-chat" }))).toContain(
-    "the signals disagree (ANTHROPIC_BASE_URL: glm, ANTHROPIC_MODEL: deepseek)",
+  expect(refusal(() => identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "https://api.moonshot.ai/anthropic", ANTHROPIC_MODEL: "deepseek-chat" }))).toContain(
+    "the signals disagree (ANTHROPIC_BASE_URL: kimi, ANTHROPIC_MODEL: deepseek)",
   );
-  expect(refusal(() => identity({ ...CLAUDE, ANTHROPIC_MODEL: "glm-4.6" }))).toContain("ANTHROPIC_BASE_URL: claude, ANTHROPIC_MODEL: glm");
+  expect(refusal(() => identity({ ...CLAUDE, ANTHROPIC_MODEL: "kimi-k2" }))).toContain("ANTHROPIC_BASE_URL: claude, ANTHROPIC_MODEL: kimi");
   expect(refusal(() => identity({ ...CLAUDE, ANTHROPIC_BASE_URL: "not a url SECRET-9d1" }))).toBe(
     "detecting the model: ANTHROPIC_BASE_URL is not a URL",
   );
@@ -150,9 +158,9 @@ test("pi reports its model, provider, and reasoning level", () => {
     model: "deepseek-chat",
     effort: "high",
   });
-  expect(identity({ PI_SESSION_ID: "p", PI_PROVIDER: "openrouter", PI_MODEL: "z-ai/glm-4.6" }).family).toBe("glm");
+  expect(identity({ PI_SESSION_ID: "p", PI_PROVIDER: "openrouter", PI_MODEL: "google/gemini-4-neon" }).family).toBe("gemini");
   expect(identity({ PI_SESSION_ID: "p", PI_PROVIDER: "anthropic", PI_MODEL: "claude-opus-5-5" }).family).toBe("claude");
-  expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_PROVIDER: "zai", PI_MODEL: "deepseek-chat" }))).toContain("the signals disagree");
+  expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_PROVIDER: "google", PI_MODEL: "deepseek-chat" }))).toContain("the signals disagree");
   expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_PROVIDER: "local", PI_MODEL: "llama-9" }, noCodexConfig, () => ({ provider: "local", model: "llama-9" })))).toBe(
     "detecting the model: pi runs local/llama-9, which no family in agent-gh's table claims",
   );
@@ -167,14 +175,14 @@ const SESSION = [
   entry({ type: "session", version: 3, id: "s" }),
   entry({ type: "model_change", provider: "openrouter", modelId: "auto" }),
   entry({ type: "message", message: { role: "user", content: "the assistant model is claude-opus-5-5" } }),
-  answer("openrouter", "z-ai/glm-5.3", "low"),
+  answer("openrouter", "google/gemini-4-neon", "low"),
   entry({ type: "message", message: { role: "toolResult", content: [{ type: "text", text: '"role":"assistant"' }] } }),
   answer("anthropic", "claude-opus-5-5", "high"),
 ];
 
 test("pi's newest answer is the model that issued the command", () => {
   expect(piAnswer(SESSION.join("\n"))).toEqual({ provider: "anthropic", model: "claude-opus-5-5", effort: "high" });
-  expect(piAnswer(`${SESSION.slice(0, 5).join("\n")}\n`)).toEqual({ provider: "openrouter", model: "z-ai/glm-5.3", effort: "low" });
+  expect(piAnswer(`${SESSION.slice(0, 5).join("\n")}\n`)).toEqual({ provider: "openrouter", model: "google/gemini-4-neon", effort: "low" });
   // A torn last line, a line that only mentions an assistant, and no answer at all.
   expect(piAnswer([...SESSION, '{"type":"message","message":{"role":"assistant"'].join("\n"))?.model).toBe("claude-opus-5-5");
   expect(piAnswer([...SESSION, entry({ type: "custom", data: { role: "assistant", model: "deepseek-chat" } })].join("\n"))?.model).toBe(
@@ -207,18 +215,18 @@ test("pi's virtual model acts as the model and level its answer names", () => {
   expect(refusal(() => identity({ ...VIRTUAL, PI_PROVIDER: "openai-codex" }))).toBe(
     `detecting the model: pi runs openai-codex/auto, ${unresolved}; run a model id the table claims, or a saved session`,
   );
-  expect(refusal(() => identity({ ...VIRTUAL, PI_PROVIDER: "zai", PI_MODEL: "z1-preview" }))).toContain(`pi runs zai/z1-preview, ${unresolved}`);
-  expect(identity({ ...VIRTUAL, PI_PROVIDER: "zai", PI_MODEL: "z1-preview" }, noCodexConfig, () => ({ provider: "zai", model: "z1-preview" })).family).toBe(
-    "glm",
+  expect(refusal(() => identity({ ...VIRTUAL, PI_PROVIDER: "google", PI_MODEL: "z1-preview" }))).toContain(`pi runs google/z1-preview, ${unresolved}`);
+  expect(identity({ ...VIRTUAL, PI_PROVIDER: "google", PI_MODEL: "z1-preview" }, noCodexConfig, () => ({ provider: "google", model: "z1-preview" })).family).toBe(
+    "gemini",
   );
   expect(refusal(() => identity(VIRTUAL, noCodexConfig, () => ({ provider: "local", model: "llama-9" })))).toBe(
     "detecting the model: pi runs openrouter/auto, answering with local/llama-9, which no family in agent-gh's table claims",
   );
-  expect(refusal(() => identity(VIRTUAL, noCodexConfig, () => ({ provider: "zai", model: "deepseek-chat" })))).toBe(
-    "detecting the model: the signals disagree (PI_SESSION_FILE model: deepseek, PI_SESSION_FILE provider: glm); fix the session's model settings",
+  expect(refusal(() => identity(VIRTUAL, noCodexConfig, () => ({ provider: "google", model: "deepseek-chat" })))).toBe(
+    "detecting the model: the signals disagree (PI_SESSION_FILE model: deepseek, PI_SESSION_FILE provider: gemini); fix the session's model settings",
   );
-  expect(refusal(() => identity({ ...VIRTUAL, AGENT_GH_MODEL: "glm-4.6" }, noCodexConfig, () => routed))).toBe(
-    "detecting the model: AGENT_GH_MODEL=glm-4.6 (glm) disagrees with the pi session's claude model",
+  expect(refusal(() => identity({ ...VIRTUAL, AGENT_GH_MODEL: "gemini-4-neon" }, noCodexConfig, () => routed))).toBe(
+    "detecting the model: AGENT_GH_MODEL=gemini-4-neon (gemini) disagrees with the pi session's claude model",
   );
 });
 
@@ -226,47 +234,55 @@ test("a pi model the environment places needs no transcript", () => {
   const unread = () => {
     throw new Error("the transcript must not be read");
   };
-  expect(identity({ PI_SESSION_ID: "p", PI_PROVIDER: "openrouter", PI_MODEL: "z-ai/glm-4.6" }, noCodexConfig, unread).family).toBe("glm");
-  expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_PROVIDER: "zai" }, noCodexConfig, unread))).toBe(
+  expect(identity({ PI_SESSION_ID: "p", PI_PROVIDER: "openrouter", PI_MODEL: "google/gemini-4-neon" }, noCodexConfig, unread).family).toBe("gemini");
+  expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_PROVIDER: "google" }, noCodexConfig, unread))).toBe(
     "detecting the model: pi did not report its model (PI_MODEL is unset)",
   );
 });
 
 test("AGENT_GH_MODEL never overrides a model the harness reports", () => {
-  expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_MODEL: "glm-4.6", AGENT_GH_MODEL: "deepseek-chat" }))).toBe(
-    "detecting the model: AGENT_GH_MODEL=deepseek-chat (deepseek) disagrees with the pi session's glm model",
+  expect(refusal(() => identity({ PI_SESSION_ID: "p", PI_MODEL: "gemini-4-neon", AGENT_GH_MODEL: "deepseek-chat" }))).toBe(
+    "detecting the model: AGENT_GH_MODEL=deepseek-chat (deepseek) disagrees with the pi session's gemini model",
   );
-  expect(refusal(() => identity({ ...CLAUDE, AGENT_GH_MODEL: "glm-4.6" }))).toContain("disagrees with the claude session's claude model");
+  expect(refusal(() => identity({ ...CLAUDE, AGENT_GH_MODEL: "gemini-4-neon" }))).toContain("disagrees with the claude session's claude model");
   expect(identity({ ...CLAUDE, AGENT_GH_MODEL: "claude-opus-5-5" })).toEqual({ harness: "claude", family: "claude", model: "claude-opus-5-5" });
 });
 
 test("Codex is the codex family on OpenAI unless its config or the session says otherwise", () => {
   expect(identity({ CODEX_THREAD_ID: "t" })).toEqual({ harness: "codex", family: "codex" });
   expect(identity({ CODEX_THREAD_ID: "t" }, () => "openai")).toEqual({ harness: "codex", family: "codex" });
-  expect(refusal(() => identity({ CODEX_THREAD_ID: "t" }, () => "zai"))).toContain(
-    "Codex's config uses model_provider zai, and Codex does not tell shell commands which model runs; declare it with shell_environment_policy.set.AGENT_GH_MODEL",
+  expect(refusal(() => identity({ CODEX_THREAD_ID: "t" }, () => "google"))).toContain(
+    "Codex's config uses model_provider google, and Codex does not tell shell commands which model runs; declare it with shell_environment_policy.set.AGENT_GH_MODEL",
   );
-  expect(identity({ CODEX_THREAD_ID: "t", AGENT_GH_MODEL: "glm-4.6" }, () => "zai")).toEqual({
+  expect(identity({ CODEX_THREAD_ID: "t", AGENT_GH_MODEL: "gemini-4-neon" }, () => "google")).toEqual({
     harness: "codex",
-    family: "glm",
-    model: "glm-4.6",
+    family: "gemini",
+    model: "gemini-4-neon",
   });
 });
 
 test("opencode needs the model declared at launch", () => {
   expect(refusal(() => identity({ OPENCODE_TERMINAL: "1" }))).toContain("opencode does not tell shell commands which model runs");
-  expect(identity({ OPENCODE_TERMINAL: "1", AGENT_GH_MODEL: "zai/glm-4.6" })).toEqual({
+  expect(identity({ OPENCODE_TERMINAL: "1", AGENT_GH_MODEL: "google-vertex/gemini-4-neon" })).toEqual({
     harness: "opencode",
-    family: "glm",
-    model: "zai/glm-4.6",
+    family: "gemini",
+    model: "google-vertex/gemini-4-neon",
   });
   expect(identity({ OPENCODE_TERMINAL: "1", AGENT_GH_MODEL: "deepseek-chat", AGENT_GH_PROVIDER: "deepseek" }).family).toBe("deepseek");
-  expect(refusal(() => identity({ OPENCODE_TERMINAL: "1", AGENT_GH_MODEL: "deepseek-chat", AGENT_GH_PROVIDER: "zai" }))).toContain(
-    "the signals disagree (AGENT_GH_MODEL: deepseek, AGENT_GH_PROVIDER: glm)",
+  expect(refusal(() => identity({ OPENCODE_TERMINAL: "1", AGENT_GH_MODEL: "deepseek-chat", AGENT_GH_PROVIDER: "google" }))).toContain(
+    "the signals disagree (AGENT_GH_MODEL: deepseek, AGENT_GH_PROVIDER: gemini)",
   );
   expect(refusal(() => identity({ OPENCODE_TERMINAL: "1", AGENT_GH_MODEL: "llama-9" }))).toBe(
     "detecting the model: AGENT_GH_MODEL=llama-9 belongs to no family in agent-gh's table",
   );
+});
+
+test("agy needs the model declared at launch, and may run Claude as well as Gemini", () => {
+  expect(refusal(() => identity(AGY))).toContain("agy does not tell shell commands which model runs");
+  expect(identity({ ...AGY, AGENT_GH_MODEL: "gemini-4-neon" })).toEqual({ harness: "agy", family: "gemini", model: "gemini-4-neon" });
+  expect(identity({ ...AGY, AGENT_GH_MODEL: "claude-opus-5-5-high" }).family).toBe("claude");
+  // Claude Code running agy hands it Claude's variables: one harness inside another is refused.
+  expect(refusal(() => detectHarness({ ...CLAUDE, ...AGY }))).toContain("matches claude and agy");
 });
 
 test("a runner names its harness and declares its model", () => {

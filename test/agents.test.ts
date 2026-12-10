@@ -81,6 +81,15 @@ test("instructions go to each harness that has run here, once, and keep what is 
   expect(readFileSync(join(dir, ".codex", "AGENTS.md"), "utf8")).toBe(`top\n${instructionsBlock()}\nbottom\n`);
 });
 
+test("agy's instructions go where it reads global rules, once agy has run here, and not for a bare ~/.gemini", () => {
+  const dir = home();
+  mkdirSync(join(dir, ".gemini"));
+  expect(installInstructions(dir)).toEqual([]);
+  mkdirSync(join(dir, ".gemini", "antigravity-cli"));
+  expect(installInstructions(dir)).toEqual([join(dir, ".gemini", "AGENTS.md")]);
+  expect(readFileSync(join(dir, ".gemini", "AGENTS.md"), "utf8")).toBe(`${instructionsBlock()}\n`);
+});
+
 test("doctor names the version manager that puts its gh ahead of the shim", () => {
   expect(pathOwner("/home/j/.local/share/mise/installs/gh/latest/bin/gh")).toBe("mise");
   expect(pathOwner("/home/j/.asdf/shims/gh")).toBe("asdf");

@@ -44,6 +44,7 @@ export const sessionId = (env: Env): string | undefined => {
     : env.CODEX_THREAD_ID ? `codex:${env.CODEX_THREAD_ID}`
     : env.CODEX_SESSION_ID ? `codex:${env.CODEX_SESSION_ID}`
     : env.PI_SESSION_ID ? `pi:${env.PI_SESSION_ID}`
+    : env.ANTIGRAVITY_CONVERSATION_ID ? `agy:${env.ANTIGRAVITY_CONVERSATION_ID}`
     : undefined;
   return value !== undefined && SESSION.test(value) ? value : undefined;
 };

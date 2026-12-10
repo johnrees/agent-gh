@@ -116,16 +116,23 @@ const withInstructions = (text: string, block: string): string => {
   return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${text === "" ? "" : "\n"}${block}\n`;
 };
 
-/** Each harness's global instructions file, for harnesses that have run here (their directory exists). */
-export const instructionFiles = (home: string, env: Env = {}): string[] =>
-  [
-    [join(home, ".claude"), "CLAUDE.md"],
-    [env.CODEX_HOME?.trim() || join(home, ".codex"), "AGENTS.md"],
-    [join(home, ".config/opencode"), "AGENTS.md"],
-    [join(home, ".pi/agent"), "AGENTS.md"],
+/**
+ * Each harness's global instructions file, for harnesses that have run here
+ * (the directory that shows it has exists). agy keeps its own state under
+ * ~/.gemini/antigravity-cli but reads global rules from ~/.gemini.
+ */
+export const instructionFiles = (home: string, env: Env = {}): string[] => {
+  const codex = env.CODEX_HOME?.trim() || join(home, ".codex");
+  return [
+    [join(home, ".claude"), join(home, ".claude", "CLAUDE.md")],
+    [codex, join(codex, "AGENTS.md")],
+    [join(home, ".config/opencode"), join(home, ".config/opencode", "AGENTS.md")],
+    [join(home, ".pi/agent"), join(home, ".pi/agent", "AGENTS.md")],
+    [join(home, ".gemini/antigravity-cli"), join(home, ".gemini", "AGENTS.md")],
   ]
-    .filter(([dir]) => existsSync(dir as string))
-    .map(([dir, file]) => join(dir as string, file as string));
+    .filter(([ran]) => existsSync(ran as string))
+    .map(([, file]) => file as string);
+};
 
 export const installInstructions = (home: string, env: Env = {}): string[] => {
   const files = instructionFiles(home, env);

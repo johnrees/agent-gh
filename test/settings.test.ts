@@ -55,17 +55,17 @@ test("settings without a family lists every family with an App, local or in the 
 
 test("a family with no App anywhere gets the setup advice for where Apps are created, not URLs", () => {
   const dir = join(mkdtempSync(join(tmpdir(), "agent-gh-")), "none");
-  expect(settingsLines(dir, "glm", "https://github.com", {})).toEqual([
-    "glm: has no App yet; run `agent-gh setup glm` on the machine where you create Apps, then commit the registry entry it prints",
+  expect(settingsLines(dir, "kimi", "https://github.com", {})).toEqual([
+    "kimi: has no App yet; run `agent-gh setup kimi` on the machine where you create Apps, then commit the registry entry it prints",
   ]);
   expect(configuredFamilies(dir, {})).toEqual([]);
 });
 
 test("a family in the registry prints its pages without any local config", () => {
   const dir = join(mkdtempSync(join(tmpdir(), "agent-gh-")), "none");
-  const registry = { glm: { slug: "johnrees-glm", app_id: 1, client_id: "Iv23liG", bot_user_id: 2 } };
-  expect(settingsLines(dir, "glm", "https://github.com", registry)[0]).toBe("glm: johnrees-glm");
-  expect(configuredFamilies(dir, registry)).toEqual(["glm"]);
+  const registry = { kimi: { slug: "johnrees-kimi", app_id: 1, client_id: "Iv23liG", bot_user_id: 2 } };
+  expect(settingsLines(dir, "kimi", "https://github.com", registry)[0]).toBe("kimi: johnrees-kimi");
+  expect(configuredFamilies(dir, registry)).toEqual(["kimi"]);
 });
 
 test("settings refuses an unknown family", async () => {

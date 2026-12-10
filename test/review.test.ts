@@ -26,8 +26,10 @@ import {
   reviewerFor,
   reviewersToRun,
   reviewed,
+  REVIEW_SCHEMA,
   reviewMarker,
   reviewState,
+  sweepPrompt,
   waivedBy,
   withIds,
 } from "../src/review.ts";
@@ -98,14 +100,14 @@ test("effort follows the first rule whose patterns all match the ticket's labels
 test("the reviewer is always another family than the session's", () => {
   expect(reviewerFor(config, "claude")).toEqual({ family: "codex", model: "gpt-6-astra" });
   expect(reviewerFor(config, "codex")).toEqual({ family: "claude", model: "claude-opus-5-5" });
-  expect(reviewerFor(config, "glm")).toEqual({ family: "codex", model: "gpt-6-astra" });
+  expect(reviewerFor(config, "kimi")).toEqual({ family: "codex", model: "gpt-6-astra" });
   const codexOnly = parseReviewConfig(JSON.stringify({ reviewers: { codex: { model: "gpt-6-astra" } } }));
   expect(refusal(() => reviewerFor(codexOnly, "codex"))).toContain("and codex's work needs another family's review");
 });
 
 test("a config with a typo is refused with the field to fix, and defaults fill what is left out", () => {
   expect(refusal(() => parseReviewConfig("{"))).toBe(".github/agent-review.json is not valid JSON");
-  expect(refusal(() => parseReviewConfig(JSON.stringify({ reviewers: { gemini: { model: "x" } } })))).toContain("reviewers.gemini is not a reviewer");
+  expect(refusal(() => parseReviewConfig(JSON.stringify({ reviewers: { kimi: { model: "x" } } })))).toContain("reviewers.kimi is not a reviewer");
   expect(refusal(() => parseReviewConfig(JSON.stringify({ ...EXAMPLE, effort: { default: "huge" } })))).toContain("effort.default must be one of");
   expect(refusal(() => parseReviewConfig(JSON.stringify({ ...EXAMPLE, waiver: "x" })))).toContain("unknown key waiver");
   expect(refusal(() => parseReviewConfig(JSON.stringify({ reviewers: {} })))).toContain("names no reviewer");
@@ -273,7 +275,7 @@ test("gh pr ready names its pull request as gh does, and --undo is not gated", (
 });
 
 test("the reviewer does not inherit the caller's harness", () => {
-  const env = reviewerEnv({ CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", AGENT_GH_MODEL: "x", CODEX_THREAD_ID: "t", PATH: "/bin", HOME: "/h" });
+  const env = reviewerEnv({ CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", AGENT_GH_MODEL: "x", CODEX_THREAD_ID: "t", ANTIGRAVITY_AGENT: "1", ANTIGRAVITY_LS_ADDRESS: "localhost:1", PATH: "/bin", HOME: "/h" });
   expect(env).toEqual({ PATH: "/bin", HOME: "/h", MISE_QUIET: "1" });
 });
 
@@ -893,7 +895,7 @@ test("after `claim --take`, the earlier holder's commits up to the taken head ar
     `commit ${"1".repeat(8)} is from session s-one, not this claim's holder (s-two); drop or squash it, or take it on as the holder's with \`agent-gh review full --adopt\``,
   );
   // A take outside the chain that ends at the holder (a competing take from the same session that never rewrote the marker) hands nothing on.
-  const stray = { ...take("1".repeat(40)), body: takeCommentBody({ v: 1, id, from: { family: "claude", session: "s-one" }, to: { family: "glm", session: "s-three" }, head: "1".repeat(40) }) };
+  const stray = { ...take("1".repeat(40)), body: takeCommentBody({ v: 1, id, from: { family: "claude", session: "s-one" }, to: { family: "kimi", session: "s-three" }, head: "1".repeat(40) }) };
   const raced = world({ pullBody: claimed, sessions: ["s-one", "s-one"], comments: [take("2".repeat(40)), stray], answer: approve, family: "codex", session: "s-two" });
   expect(await gateRefusal(reviewFull(raced.io, {}))).toContain(`commit ${"1".repeat(8)} is from session s-one, not this claim's holder (s-two)`);
   for (const comment of [take("2".repeat(40), "NONE"), take("2".repeat(40), "OWNER", "fedcba9876543210")]) {
@@ -1595,44 +1597,47 @@ test("a pinned reviewer reviews its own family's work", () => {
   expect(() => parseReviewConfig(JSON.stringify({ reviewers: { codex: { model: "gpt-6-astra" } }, pin: "claude" }))).toThrow("pin must name a family under reviewers");
 });
 
-/** The issue's example with glm's work reviewed by both Codex and Claude. */
-const REQUIRE = { ...EXAMPLE, require: { glm: ["codex", "claude"] } };
+/** The issue's example with kimi's work reviewed by both Codex and Claude. */
+const REQUIRE = { ...EXAMPLE, require: { kimi: ["codex", "claude"] } };
 
 test("require names, for an author family, reviewer families under reviewers, never its own; it wins over pin, and --reviewer picks one of them", () => {
   const both = parseReviewConfig(JSON.stringify({ ...REQUIRE, pin: "codex" }));
-  expect(both.require).toEqual({ glm: ["codex", "claude"] });
-  expect(requiredReviewers(both, "glm").map((reviewer) => reviewer.family)).toEqual(["codex", "claude"]);
+  expect(both.require).toEqual({ kimi: ["codex", "claude"] });
+  expect(requiredReviewers(both, "kimi").map((reviewer) => reviewer.family)).toEqual(["codex", "claude"]);
   // An author require does not list keeps one reviewer, the pinned one here.
   expect(requiredReviewers(both, "codex")).toEqual([{ family: "codex", model: "gpt-6-astra" }]);
-  expect(reviewersToRun(both, "glm", "claude")).toEqual([{ family: "claude", model: "claude-opus-5-5" }]);
+  expect(reviewersToRun(both, "kimi", "claude")).toEqual([{ family: "claude", model: "claude-opus-5-5" }]);
   expect(reviewersToRun(both, "codex", "codex")).toEqual([{ family: "codex", model: "gpt-6-astra" }]);
   expect(refusal(() => reviewersToRun(both, "codex", "claude"))).toBe("--reviewer claude: codex's work is reviewed by codex here; name it, or leave --reviewer out");
-  expect(refusal(() => reviewersToRun(both, "glm", "gemini"))).toBe("--reviewer gemini: glm's work is reviewed by codex and claude here; name one of them, or leave --reviewer out");
+  expect(refusal(() => reviewersToRun(both, "kimi", "gemini"))).toBe("--reviewer gemini: kimi's work is reviewed by codex and claude here; name one of them, or leave --reviewer out");
   expect(parseReviewConfig(JSON.stringify(EXAMPLE)).require).toEqual({});
   const bad = (require: unknown) => refusal(() => parseReviewConfig(JSON.stringify({ ...EXAMPLE, require })));
   expect(bad({ claude: ["codex", "claude"] })).toBe(".github/agent-review.json: require.claude[1] is claude itself; a family never reviews its own work there");
-  expect(bad({ glm: ["deepseek"] })).toBe(".github/agent-review.json: require.glm[0] must name a family under reviewers");
-  expect(refusal(() => parseReviewConfig(JSON.stringify({ reviewers: { codex: { model: "m" } }, require: { glm: ["codex", "claude"] } })))).toContain("require.glm[1] must name a family under reviewers");
-  expect(bad({ gemini: ["codex"] })).toContain("require.gemini is not a model family");
-  expect(bad({ glm: [] })).toContain("require.glm must be a non-empty list");
-  expect(bad({ glm: "codex" })).toContain("require.glm must be a non-empty list");
-  expect(bad({ glm: ["codex", "codex"] })).toContain("require.glm names a family twice");
-  expect(bad(["glm"])).toContain("require must be an object");
+  expect(bad({ kimi: ["deepseek"] })).toBe(".github/agent-review.json: require.kimi[0] must name a family under reviewers");
+  expect(refusal(() => parseReviewConfig(JSON.stringify({ reviewers: { codex: { model: "m" } }, require: { kimi: ["codex", "claude"] } })))).toContain("require.kimi[1] must name a family under reviewers");
+  expect(bad({ mistral: ["codex"] })).toContain("require.mistral is not a model family");
+  const neon = parseReviewConfig(JSON.stringify({ reviewers: { gemini: { model: "gemini-4-neon" }, claude: { model: "claude-opus-5-5" } }, require: { claude: ["gemini"] } }));
+  expect(requiredReviewers(neon, "claude")).toEqual([{ family: "gemini", model: "gemini-4-neon" }]);
+  expect(reviewerFor(neon, "gemini")).toEqual({ family: "claude", model: "claude-opus-5-5" });
+  expect(bad({ kimi: [] })).toContain("require.kimi must be a non-empty list");
+  expect(bad({ kimi: "codex" })).toContain("require.kimi must be a non-empty list");
+  expect(bad({ kimi: ["codex", "codex"] })).toContain("require.kimi names a family twice");
+  expect(bad(["kimi"])).toContain("require must be an object");
 });
 
-test("glm's work, where require names codex and claude, gets one review from each on the same head, and the status fails until both pass", async () => {
+test("kimi's work, where require names codex and claude, gets one review from each on the same head, and the status fails until both pass", async () => {
   const finding = { priority: "P2", kind: "defect", file: "src/a.ts", line: 3, summary: "Off by one.", scenario: "An empty list." };
   const answers = { codex: { verdict: "approve", spec: "Done.", findings: [] }, claude: { verdict: "changes_requested", spec: "Not yet.", findings: [finding] } };
-  const w = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answers });
+  const w = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answers });
   await reviewFull(w.io, {});
   // The checks run once; each family then reads its own fresh clone, in the config's order.
   expect(w.steps.filter((step) => step.startsWith("check") || step === "reviewer")).toEqual(["check make check", "check make lint", "reviewer", "reviewer"]);
   expect(w.commands.map((entry) => entry.command[0])).toEqual(["codex", "claude"]);
-  expect(w.printed).toContain("agent-gh: .github/agent-review.json requires codex and claude to review glm's work, each on this head");
+  expect(w.printed).toContain("agent-gh: .github/agent-review.json requires codex and claude to review kimi's work, each on this head");
   const reviews = posted(w.fake, `${REPO}/pulls/12/reviews`);
   expect(reviews.map((review) => parseMarker(review.body as string))).toEqual([
-    { v: 1, head: HEAD, merge_base: OLD, patch_id: PATCH_ID, verdict: "approve", checks: "passed", reviewer: "codex", priorities: [], author: "glm" },
-    { v: 1, head: HEAD, merge_base: OLD, patch_id: PATCH_ID, verdict: "changes_requested", checks: "passed", reviewer: "claude", priorities: ["P2"], author: "glm" },
+    { v: 1, head: HEAD, merge_base: OLD, patch_id: PATCH_ID, verdict: "approve", checks: "passed", reviewer: "codex", priorities: [], author: "kimi" },
+    { v: 1, head: HEAD, merge_base: OLD, patch_id: PATCH_ID, verdict: "changes_requested", checks: "passed", reviewer: "claude", priorities: ["P2"], author: "kimi" },
   ]);
   // Every review's findings are printed, each with its reviewer and the ids its posted markers carry.
   const printed = JSON.parse(w.output()) as { reviewer: string; verdict: string; findings: { id: string }[] }[];
@@ -1643,7 +1648,7 @@ test("glm's work, where require names codex and claude, gets one review from eac
   expect(posted(w.fake, `${REPO}/statuses/${HEAD}`)).toEqual([awaiting, { state: "failure", context: "agent-review", description: "claude blocks: changes requested; checks passed" }]);
 
   const approve = { verdict: "approve", spec: "Done.", findings: [] };
-  const passed = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answer: approve });
+  const passed = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve });
   await reviewFull(passed.io, {});
   expect(posted(passed.fake, `${REPO}/statuses/${HEAD}`)).toEqual([
     awaiting, { state: "success", context: "agent-review", description: "codex and claude passed: codex approved; checks passed. claude approved; checks passed" },
@@ -1651,7 +1656,7 @@ test("glm's work, where require names codex and claude, gets one review from eac
 
   // A later reviewer that fails leaves the status the earlier review set, never one from before it: a block just posted stands.
   const blocked = { verdict: "changes_requested", spec: "No.", findings: [] };
-  const broken = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answers: { codex: blocked, claude: "not json" }, status: [{ context: "agent-review", state: "success" }] });
+  const broken = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answers: { codex: blocked, claude: "not json" }, status: [{ context: "agent-review", state: "success" }] });
   expect(await gateRefusal(reviewFull(broken.io, {}))).toBe("the claude reviewer's answer is not JSON");
   expect(posted(broken.fake, `${REPO}/statuses/${HEAD}`)).toEqual([{ state: "failure", context: "agent-review", description: "codex blocks: changes requested; checks passed; claude yet to review" }]);
 });
@@ -1660,18 +1665,18 @@ test("--reviewer reruns one required family; the status still needs every requir
   const approve = { verdict: "approve", spec: "Done.", findings: [] };
   const review = (reviewer: "codex" | "claude", head: string, verdict: "approve" | "changes_requested", at: string) => ({
     id: at.length, user: { login: "johnrees" }, submitted_at: at, html_url: `https://github.com/johnrees/widget/pull/12#review-${reviewer}`,
-    body: reviewMarker({ v: 1, head, merge_base: OLD, patch_id: PATCH_ID, verdict, checks: "passed", reviewer, priorities: [], author: "glm" }),
+    body: reviewMarker({ v: 1, head, merge_base: OLD, patch_id: PATCH_ID, verdict, checks: "passed", reviewer, priorities: [], author: "kimi" }),
   });
   // Codex approved this head earlier; Claude, rerun alone, approves it now.
-  const rerun = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answer: approve, reviews: [review("codex", HEAD, "approve", "2026-10-11T00:00:00Z")] });
+  const rerun = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve, reviews: [review("codex", HEAD, "approve", "2026-10-11T00:00:00Z")] });
   await reviewFull(rerun.io, { reviewer: "claude" });
   expect(rerun.commands.map((entry) => entry.command[0])).toEqual(["claude"]);
-  expect(rerun.printed).toContain("agent-gh: .github/agent-review.json requires codex and claude to review glm's work, each on this head; this runs claude");
+  expect(rerun.printed).toContain("agent-gh: .github/agent-review.json requires codex and claude to review kimi's work, each on this head; this runs claude");
   expect(posted(rerun.fake, `${REPO}/statuses/${HEAD}`)).toEqual([
     { state: "success", context: "agent-review", description: "codex and claude passed: codex approved; checks passed. claude approved; checks passed" },
   ]);
   // Codex's review of an earlier head does not count for this one: the status names it as yet to review.
-  const stale = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answer: approve, reviews: [review("codex", "d".repeat(40), "approve", "2026-10-11T00:00:00Z")] });
+  const stale = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve, reviews: [review("codex", "d".repeat(40), "approve", "2026-10-11T00:00:00Z")] });
   await reviewFull(stale.io, { reviewer: "claude" });
   expect(posted(stale.fake, `${REPO}/statuses/${HEAD}`)).toEqual([
     { state: "failure", context: "agent-review", description: "awaiting codex's review: run `agent-gh review full --reviewer codex`; claude approved; checks passed" },
@@ -1687,18 +1692,18 @@ test("the required families' status counts each family's latest review as GitHub
   // A concurrent `--reviewer codex` run's block, posted after this run's approval, is Codex's latest.
   const later = {
     id: 900, user: { login: "johnrees" }, submitted_at: "2099-01-01T00:00:00Z", html_url: "https://github.com/johnrees/widget/pull/12#review-900",
-    body: reviewMarker({ v: 1, head: HEAD, merge_base: OLD, patch_id: PATCH_ID, verdict: "changes_requested", checks: "passed", reviewer: "codex", priorities: [], author: "glm" }),
+    body: reviewMarker({ v: 1, head: HEAD, merge_base: OLD, patch_id: PATCH_ID, verdict: "changes_requested", checks: "passed", reviewer: "codex", priorities: [], author: "kimi" }),
   };
-  const concurrent = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answer: approve, reviews: [later] });
+  const concurrent = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve, reviews: [later] });
   await reviewFull(concurrent.io, {});
   expect(posted(concurrent.fake, `${REPO}/statuses/${HEAD}`).at(-1)).toEqual({ state: "failure", context: "agent-review", description: "codex blocks: changes requested; checks passed" });
   // A concurrent `--reviewer claude` run's approval, listed only after this run set its status, is set too, not left behind an older snapshot.
   const claude = { ...later, id: 901, body: later.body.replace('"reviewer":"codex"', '"reviewer":"claude"').replace("changes_requested", "approve") };
-  const settles = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answer: approve, reviewsAfterStatus: [claude] });
+  const settles = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve, reviewsAfterStatus: [claude] });
   await reviewFull(settles.io, { reviewer: "codex" });
   expect(posted(settles.fake, `${REPO}/statuses/${HEAD}`).map((status) => status.state)).toEqual(["failure", "success"]);
   // John waives the review while Codex runs: no status is set over it, and the waiver is recorded at the end.
-  const waived = world({ config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], answer: approve, labelsLater: ["review-waived"], events: [labeled("johnrees", null)] });
+  const waived = world({ config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve, labelsLater: ["review-waived"], events: [labeled("johnrees", null)] });
   await reviewFull(waived.io, {});
   expect(waived.commands).toHaveLength(2);
   expect(posted(waived.fake, `${REPO}/statuses/${HEAD}`)).toEqual([{ state: "success", context: "agent-review", description: "waived by johnrees" }]);
@@ -1707,7 +1712,7 @@ test("the required families' status counts each family's latest review as GitHub
 test("each required family's re-review is judged against its own earlier review", async () => {
   const approve = { verdict: "approve", spec: "Done.", findings: [] };
   // The earlier review of PRIOR is Codex's; Claude has none, so Claude's is a full review.
-  const w = world({ ...earlier, config: REQUIRE, family: "glm", coAuthors: [[bot("glm")]], ancestors: [PRIOR], answer: approve });
+  const w = world({ ...earlier, config: REQUIRE, family: "kimi", coAuthors: [[bot("kimi")]], ancestors: [PRIOR], answer: approve });
   await reviewFull(w.io, {});
   const [codex, claude] = w.commands.map((entry) => entry.stdin) as [string, string];
   expect(codex).toContain(`This is a re-review. An earlier review was of ${PRIOR}`);
@@ -1715,7 +1720,7 @@ test("each required family's re-review is judged against its own earlier review"
   expect(claude).not.toContain("Earlier review of");
 });
 
-test("Codex's work, where require names only glm, gets one review as before", async () => {
+test("Codex's work, where require names only kimi, gets one review as before", async () => {
   const approve = { verdict: "approve", spec: "Done.", findings: [] };
   const w = world({ config: REQUIRE, family: "codex", coAuthors: [[bot("codex")]], answer: approve });
   await reviewFull(w.io, {});
@@ -1735,7 +1740,7 @@ test("where the workflow writes the status, each required family's review is pos
   const late = { ...earlier, id: 4, target_url: "https://github.com/johnrees/widget/pull/12#pullrequestreview-1" };
   const linked = { ...settled, id: 5, target_url: "https://github.com/johnrees/widget/pull/12#pullrequestreview-2" };
   const postedReviews = [1, 2].map((id) => ({ id, submitted_at: `2026-10-12T00:00:0${id}Z`, html_url: `https://github.com/johnrees/widget/pull/12#pullrequestreview-${id}` }));
-  const w = world({ config: { ...REQUIRE, status_writer: "actions" }, family: "glm", coAuthors: [[bot("glm")]], answer: approve, postedReviews, statusLater: [[earlier], [late], [linked]] });
+  const w = world({ config: { ...REQUIRE, status_writer: "actions" }, family: "kimi", coAuthors: [[bot("kimi")]], answer: approve, postedReviews, statusLater: [[earlier], [late], [linked]] });
   await reviewFull(w.io, {});
   expect(posted(w.fake, `${REPO}/pulls/12/reviews`).map((review) => parseMarker(review.body as string)?.reviewer)).toEqual(["codex", "claude"]);
   expect(posted(w.fake, `${REPO}/statuses/${HEAD}`)).toEqual([]);
@@ -1767,13 +1772,34 @@ test("a sweep prints the reviewer's text against the pull request's base and rec
 
 test("the reviewer is read-only, whatever checks the repository configures", () => {
   const files = { schema: "s.json", out: "o.json" };
-  expect(fullCommand({ family: "codex", model: "gpt-6-astra" }, "high", files).slice(6, 8)).toEqual(["-c", 'sandbox_mode="read-only"']);
+  expect(fullCommand({ family: "codex", model: "gpt-6-astra" }, "high", files, "p").command.slice(6, 8)).toEqual(["-c", 'sandbox_mode="read-only"']);
   // The whole argv, in flags `codex exec review --help` (v0.162) lists: it refuses `-s`, so the sandbox is set through config.
-  expect(sweepCommand({ family: "codex", model: "gpt-6-astra" }, "high", "origin/main", "o.md")).toEqual([
-    "codex", "exec", "review", "--base", "origin/main", "-m", "gpt-6-astra", "-c", 'model_reasoning_effort="high"', "-c", 'sandbox_mode="read-only"', "--ephemeral", "-o", "o.md",
-  ]);
-  const claude = fullCommand({ family: "claude", model: "claude-opus-5-5" }, "high", files);
-  expect(claude[claude.indexOf("--allowedTools") + 1]).toBe("Bash(git diff:*),Bash(git log:*),Bash(git show:*)");
+  expect(sweepCommand({ family: "codex", model: "gpt-6-astra" }, "high", "origin/main", "o.md")).toEqual({
+    command: ["codex", "exec", "review", "--base", "origin/main", "-m", "gpt-6-astra", "-c", 'model_reasoning_effort="high"', "-c", 'sandbox_mode="read-only"', "--ephemeral", "-o", "o.md"],
+    stdin: "",
+  });
+  const claude = fullCommand({ family: "claude", model: "claude-opus-5-5" }, "high", files, "p");
+  expect(claude.command[claude.command.indexOf("--allowedTools") + 1]).toBe("Bash(git diff:*),Bash(git log:*),Bash(git show:*)");
+  expect(claude.stdin).toBe("p");
+});
+
+test("the Gemini reviewer runs agy in plan mode with git's read commands its only allowed commands, its prompt as -p's value", () => {
+  const gemini = { family: "gemini", model: "gemini-4-neon" } as const;
+  const full = fullCommand(gemini, "xhigh", { schema: "s.json", out: "o.json" }, "review this");
+  // `--settings` replaces the user's own allow-list, so nothing else they allowed (gh, say) reaches the reviewer.
+  expect(full).toEqual({
+    command: [
+      "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan",
+      "--settings", '{"permissions":{"allow":["command(git diff)","command(git log)","command(git show)"]}}',
+      "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), "-p", "review this",
+    ],
+    stdin: "",
+  });
+  // `--agent` bills Gemini quota four times over.
+  expect(full.command).not.toContain("--agent");
+  const sweep = sweepCommand(gemini, "high", "agent-gh-sweep-base", "o.md");
+  expect(sweep.command.slice(-2)).toEqual(["-p", sweepPrompt("agent-gh-sweep-base")]);
+  expect(sweep.stdin).toBe("");
 });
 
 test("the reviewer process gets its instructions on stdin, in the checkout, without the caller's harness", async () => {

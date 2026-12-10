@@ -212,11 +212,11 @@ export const describeClaim = (claim: Claim): string => {
 
 /**
  * The session a claim names: `AGENT_GH_SESSION` when set, else the harness's
- * own (Claude Code's `CLAUDE_CODE_SESSION_ID`, Codex's thread, pi's), else a
+ * own (Claude Code's `CLAUDE_CODE_SESSION_ID`, Codex's thread, pi's, agy's conversation), else a
  * new random id, which `claim` prints so `release` can be given it.
  */
 export const sessionId = (env: Env, random: () => string = () => randomBytes(8).toString("hex")): { readonly id: string; readonly generated: boolean } => {
-  for (const name of ["AGENT_GH_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID"]) {
+  for (const name of ["AGENT_GH_SESSION", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID"]) {
     const value = env[name]?.trim();
     if (value !== undefined && WORD.test(value)) return { id: value, generated: false };
   }

@@ -15,8 +15,8 @@ const root = join(import.meta.dir, "..");
 const HOOKS = join(import.meta.dir, "penmon-hooks");
 /** A Claude Code agent session that reports its model and effort; a person's shell has none of these. */
 const AGENT = { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", ANTHROPIC_MODEL: "claude-opus-5-5", CLAUDE_EFFORT: "xhigh" };
-/** A pi session driving GLM. */
-const GLM = { PI_SESSION_ID: "p", PI_PROVIDER: "zai", PI_MODEL: "glm-4.6" };
+/** A pi session driving GEMINI. */
+const GEMINI = { PI_SESSION_ID: "p", PI_PROVIDER: "google", PI_MODEL: "gemini-4-neon" };
 const app = (family: string) => {
   const entry = REGISTRY[family];
   if (entry === undefined) throw new Error(`the registry has no ${family} App`);
@@ -229,14 +229,14 @@ test("an amend replaces the agent trailers, credits each App once, and keeps oth
   expect(once.split("\n").filter((line) => line.startsWith("Co-authored-by:"))).toEqual(["Co-authored-by: Ada <ada@example.com>", CLAUDE]);
   expect(once.split("\n").filter((line) => line.startsWith("Agent-Model:"))).toEqual(["Agent-Model: claude-opus-5-5"]);
 
-  expect(run(["git", "commit", "-q", "--amend", "--no-edit"], { ...agent, CLAUDECODE: "", ...GLM }).code).toBe(0);
+  expect(run(["git", "commit", "-q", "--amend", "--no-edit"], { ...agent, CLAUDECODE: "", ...GEMINI }).code).toBe(0);
   const body = last("%B");
-  expect(body).toContain("Agent-Model: glm-4.6\n");
+  expect(body).toContain("Agent-Model: gemini-4-neon\n");
   expect(body).toContain("Agent-Harness: pi\n");
   expect(body).not.toContain("claude-opus-5-5");
-  // pi reports no effort here, so the Claude session's is gone rather than credited to GLM.
+  // pi reports no effort here, so the Claude session's is gone rather than credited to GEMINI.
   expect(body).not.toContain("Agent-Effort");
-  expect(body.split("\n").filter((line) => line.startsWith("Co-authored-by:"))).toEqual(["Co-authored-by: Ada <ada@example.com>", CLAUDE, app("glm")]);
+  expect(body.split("\n").filter((line) => line.startsWith("Co-authored-by:"))).toEqual(["Co-authored-by: Ada <ada@example.com>", CLAUDE, app("gemini")]);
 });
 
 test("a message written in the editor gets the trailers above its comments and the -v diff, and keeps them", () => {

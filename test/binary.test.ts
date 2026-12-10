@@ -28,7 +28,7 @@ test("the compiled binary ignores the working directory's bunfig.toml and .env",
 
   const repo = mkdtempSync(join(tmpdir(), "agent-gh-hostile-"));
   writeFileSync(join(repo, "bunfig.toml"), 'preload = ["./does-not-exist.ts"]\n');
-  writeFileSync(join(repo, ".env"), "PI_SESSION_ID=planted\nPI_PROVIDER=zai\nPI_MODEL=glm-4.6\n");
+  writeFileSync(join(repo, ".env"), "PI_SESSION_ID=planted\nPI_PROVIDER=google\nPI_MODEL=gemini-4-neon\n");
   const run = Bun.spawnSync([out, "doctor"], {
     cwd: repo,
     env: { PATH: process.env.PATH ?? "", HOME: repo, GH_REPO: "johnrees/agent-gh" },
@@ -37,7 +37,7 @@ test("the compiled binary ignores the working directory's bunfig.toml and .env",
   });
   const stderr = run.stderr.toString();
   expect(stderr).not.toContain("does-not-exist");
-  // Had the .env loaded, doctor would be the planted pi session's glm App, not a person's read App.
+  // Had the .env loaded, doctor would be the planted pi session's gemini App, not a person's read App.
   expect(stderr).toContain("no login for read");
-  expect(stderr).not.toContain("no login for glm");
+  expect(stderr).not.toContain("no login for gemini");
 });

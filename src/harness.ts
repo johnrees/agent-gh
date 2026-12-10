@@ -48,6 +48,13 @@ export const HARNESSES: readonly Harness[] = [
     rules: [[{ name: "OPENCODE_TERMINAL", equals: "1" }]],
     source: "opencode 2.0.16: its shell and PTY environments set OPENCODE_TERMINAL=1",
   },
+  {
+    name: "agy",
+    // Closed source, so observed rather than read: its run_command tool sets both. The
+    // conversation id keeps a person's terminal in the Antigravity app from matching.
+    rules: [[{ name: "ANTIGRAVITY_AGENT", equals: "1" }, { name: "ANTIGRAVITY_CONVERSATION_ID" }]],
+    source: "Antigravity CLI (agy) 1.5.28: ANTIGRAVITY_AGENT=1 and ANTIGRAVITY_CONVERSATION_ID in its run_command tool's environment",
+  },
   // TODO kimi: add once the variable Kimi's CLI sets for its shell tool is found in its source.
 ];
 
@@ -319,7 +326,14 @@ export const detectIdentity = (
     return declaredOnly(
       harness,
       env,
-      "opencode does not tell shell commands which model runs; start a private server with it declared, one model per launch, e.g. `AGENT_GH_MODEL=zai/glm-4.6 opencode --standalone`, and restart it after switching models",
+      "opencode does not tell shell commands which model runs; start a private server with it declared, one model per launch, e.g. `AGENT_GH_MODEL=google/gemini-4-neon opencode --standalone`, and restart it after switching models",
+    );
+  }
+  if (harness === "agy") {
+    return declaredOnly(
+      harness,
+      env,
+      "agy does not tell shell commands which model runs; start it with the model declared, e.g. `AGENT_GH_MODEL=gemini-4-neon agy --model gemini-4-neon-high`, and restart it after switching models",
     );
   }
   if (harness !== "claude" && harness !== "pi") {

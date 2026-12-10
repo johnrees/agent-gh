@@ -14,7 +14,7 @@ export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof EFFORTS)[number];
 
 /** The reviewer families agent-gh can run, each a CLI on PATH. */
-export const REVIEWER_FAMILIES = ["codex", "claude"] as const;
+export const REVIEWER_FAMILIES = ["codex", "claude", "gemini"] as const;
 export type ReviewerFamily = (typeof REVIEWER_FAMILIES)[number];
 export type Reviewer = { readonly family: ReviewerFamily; readonly model: string };
 

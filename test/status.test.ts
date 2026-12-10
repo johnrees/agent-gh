@@ -200,17 +200,17 @@ test("agent-review where require names the author: every required family's revie
 test("a commit's co-authors are its trailers, as git itself parses them; an example in the body credits no one", async () => {
   const home = mkdtempSync(join(tmpdir(), "agent-gh-trailers-"));
   const io = { git: async (args: readonly string[], input?: string) => runGit(gitEnv(home), home, args, input) };
-  expect(await coAuthorTrailers(io, credits("glm"))).toEqual(["johnrees-glm[bot] <1+johnrees-glm[bot]@users.noreply.github.com>"]);
+  expect(await coAuthorTrailers(io, credits("kimi"))).toEqual(["johnrees-kimi[bot] <1+johnrees-kimi[bot]@users.noreply.github.com>"]);
   // git accepts no space after the colon, and a "---" line in the message is not a patch's divider.
-  expect(await coAuthorTrailers(io, "Fix\n\nWhy.\n---\nMore.\n\nCo-authored-by:johnrees-glm[bot] <x>\nAgent-Harness: pi")).toEqual(["johnrees-glm[bot] <x>"]);
+  expect(await coAuthorTrailers(io, "Fix\n\nWhy.\n---\nMore.\n\nCo-authored-by:johnrees-kimi[bot] <x>\nAgent-Harness: pi")).toEqual(["johnrees-kimi[bot] <x>"]);
   expect(await coAuthorTrailers(io, "Fix\n\nCo-Authored-By: Claude <noreply@anthropic.com>")).toEqual(["Claude <noreply@anthropic.com>"]);
   expect(await coAuthorTrailers(io, "Fix\n\nCo-authored-by: johnrees-codex[bot] <x>\n\nMore prose after the example.")).toEqual([]);
   expect(await coAuthorTrailers(io, "Co-authored-by: johnrees-codex[bot] <x>")).toEqual([]);
 });
 
 test("the workflow reads the author from the commits' one co-credited family App, else from the latest marker that records one", () => {
-  expect(pullAuthor("glm", [found({ author: "codex" }, "1")])).toBe("glm");
-  expect(pullAuthor(undefined, [found({ author: "glm" }, "1"), found({}, "2")])).toBe("glm");
+  expect(pullAuthor("kimi", [found({ author: "codex" }, "1")])).toBe("kimi");
+  expect(pullAuthor(undefined, [found({ author: "kimi" }, "1"), found({}, "2")])).toBe("kimi");
   expect(pullAuthor(undefined, [found({}, "1")])).toBeUndefined();
 });
 
@@ -535,30 +535,30 @@ test("the workflow fails an approval whose checks timed out, and carries forward
   expect(await carry({ checks: "not run" })).toMatchObject({ state: "pending" });
 });
 
-/** glm's work reviewed by both Codex and Claude, as the issue asks. */
-const REQUIRE = { reviewers: { codex: { model: "m" }, claude: { model: "o" } }, require: { glm: ["codex", "claude"] } };
+/** kimi's work reviewed by both Codex and Claude, as the issue asks. */
+const REQUIRE = { reviewers: { codex: { model: "m" }, claude: { model: "o" } }, require: { kimi: ["codex", "claude"] } };
 const credits = (family: string) => `x\n\nAgent-Harness: pi\nCo-authored-by: johnrees-${family}[bot] <1+johnrees-${family}[bot]@users.noreply.github.com>`;
 
 test("where require names the author, the workflow needs each required family's own review of the head, and names the one that blocks or is missing", async () => {
   const at = (n: number) => `2026-10-1${n}T00:00:00Z`;
   const state = async (commits: string[], reviews: unknown[]) => (await deriveStatuses(statusWorld({ head: A, mergeBase: B, config: REQUIRE, commits, reviews }).io, 12))?.statuses[0];
-  const codex = reviewOf(marker({ reviewer: "codex", author: "glm" }), at(1));
-  const claude = reviewOf(marker({ reviewer: "claude", author: "glm" }), at(2));
-  const glm = [credits("glm"), credits("glm")];
-  expect(await state(glm, [])).toMatchObject({ state: "pending", description: "needs codex and claude's reviews: run `gh pr checkout 12 && agent-gh review full --pr 12`" });
-  expect(await state(glm, [codex])).toMatchObject({ state: "failure", description: "awaiting claude's review: run `agent-gh review full --reviewer claude`; codex approved; checks passed" });
-  expect(await state(glm, [codex, claude])).toMatchObject({ state: "success", description: "codex and claude passed: codex approved; checks passed. claude approved; checks passed" });
+  const codex = reviewOf(marker({ reviewer: "codex", author: "kimi" }), at(1));
+  const claude = reviewOf(marker({ reviewer: "claude", author: "kimi" }), at(2));
+  const kimi = [credits("kimi"), credits("kimi")];
+  expect(await state(kimi, [])).toMatchObject({ state: "pending", description: "needs codex and claude's reviews: run `gh pr checkout 12 && agent-gh review full --pr 12`" });
+  expect(await state(kimi, [codex])).toMatchObject({ state: "failure", description: "awaiting claude's review: run `agent-gh review full --reviewer claude`; codex approved; checks passed" });
+  expect(await state(kimi, [codex, claude])).toMatchObject({ state: "success", description: "codex and claude passed: codex approved; checks passed. claude approved; checks passed" });
   // Each family's latest review of the head counts, so Claude's later block stands over its earlier approval, and Codex's over nothing of Claude's.
-  const claudeBlocks = reviewOf(marker({ reviewer: "claude", verdict: "changes_requested", author: "glm" }), at(3));
-  expect(await state(glm, [claude, codex, claudeBlocks])).toMatchObject({ state: "failure", description: "claude blocks: changes requested; checks passed" });
-  // An App named in a commit's body, not its trailers, credits no one: the marker's author, glm, decides.
+  const claudeBlocks = reviewOf(marker({ reviewer: "claude", verdict: "changes_requested", author: "kimi" }), at(3));
+  expect(await state(kimi, [claude, codex, claudeBlocks])).toMatchObject({ state: "failure", description: "claude blocks: changes requested; checks passed" });
+  // An App named in a commit's body, not its trailers, credits no one: the marker's author, kimi, decides.
   expect(await state(["Fix\n\nCo-authored-by: johnrees-codex[bot] <x>\n\nAn example, not a trailer.\n\nAgent-Harness: pi"], [codex])).toMatchObject({
     state: "failure", description: "awaiting claude's review: run `agent-gh review full --reviewer claude`; codex approved; checks passed",
   });
   // Commits that credit no single App: the author the latest marker records.
-  expect(await state([credits("glm"), credits("codex")], [codex])).toMatchObject({ state: "failure", description: "awaiting claude's review: run `agent-gh review full --reviewer claude`; codex approved; checks passed" });
+  expect(await state([credits("kimi"), credits("codex")], [codex])).toMatchObject({ state: "failure", description: "awaiting claude's review: run `agent-gh review full --reviewer claude`; codex approved; checks passed" });
   // Nothing says whose work it is (commits that credit no single App, a marker from a release that records no author): it fails closed, never passing on one review.
-  expect(await state([credits("glm"), credits("codex")], [reviewOf(marker({ reviewer: "codex" }), at(1))])).toMatchObject({
+  expect(await state([credits("kimi"), credits("codex")], [reviewOf(marker({ reviewer: "codex" }), at(1))])).toMatchObject({
     state: "pending", description: "needs a review that records its author, for require: run `gh pr checkout 12 && agent-gh review full --pr 12`",
   });
   // Codex's work, which require does not name, is judged on one review, as before.
@@ -569,9 +569,9 @@ test("where require names the author, each required family's own passing review 
   const repo = history();
   const { patchId } = await pullDiff(repo.io, repo.mb1, repo.head1);
   const remote = `file://${repo.dir}`;
-  const of = (reviewer: "codex" | "claude", at: string) => reviewOf(marker({ head: repo.head1, merge_base: repo.mb1, patch_id: patchId, reviewer, author: "glm" }), at);
+  const of = (reviewer: "codex" | "claude", at: string) => reviewOf(marker({ head: repo.head1, merge_base: repo.mb1, patch_id: patchId, reviewer, author: "kimi" }), at);
   repo.git(["update-ref", "refs/pull/12/head", repo.head2]);
-  const state = async (reviews: unknown[]) => (await deriveStatuses(statusWorld({ head: repo.head2, mergeBase: repo.mb2, remote, config: REQUIRE, commits: [credits("glm")], reviews }).io, 12))?.statuses[0];
+  const state = async (reviews: unknown[]) => (await deriveStatuses(statusWorld({ head: repo.head2, mergeBase: repo.mb2, remote, config: REQUIRE, commits: [credits("kimi")], reviews }).io, 12))?.statuses[0];
   const short = repo.head1.slice(0, 8);
   expect(await state([of("codex", "2026-10-11T00:00:00Z"), of("claude", "2026-10-12T00:00:00Z")])).toMatchObject({
     state: "success", description: `codex and claude passed: codex approved at ${short}, carried forward. claude approved at ${short}, carried forward`,

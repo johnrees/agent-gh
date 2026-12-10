@@ -61,23 +61,23 @@ const OPEN = { number: 7, state: "open", title: "Fix the widget" };
 test("the rule: the earliest claim holds the issue, a pull request before a comment within the same second, then the lowest number; only a writer's live comment claims count", () => {
   const pulls = [pull(40, `Closes #7.\n${marker(7, "codex", "late")}`), pull(31, `Refs #7.\n${marker(7)}`), pull(12, "Unlike #7"), pull(13, marker(8))];
   const later = (item: ReturnType<typeof comment>, at = "2026-10-15T10:00:00Z") => ({ ...item, created_at: at });
-  const comments = [later(comment(900, marker(7, "glm", "c", "aaaaaaaaaaaaaaaa"))), comment(800, marker(7, "kimi", "x", "bbbbbbbbbbbbbbbb"), "NONE")];
+  const comments = [later(comment(900, marker(7, "kimi", "c", "aaaaaaaaaaaaaaaa"))), comment(800, marker(7, "kimi", "x", "bbbbbbbbbbbbbbbb"), "NONE")];
   const result = taken(REPO, OPEN, pulls, comments);
   expect(result.taken).toBe(true);
-  expect(result.claims.map((item) => [item.kind, item.pr ?? item.comment, item.family])).toEqual([["pr", 31, "claude"], ["pr", 40, "codex"], ["comment", 900, "glm"]]);
+  expect(result.claims.map((item) => [item.kind, item.pr ?? item.comment, item.family])).toEqual([["pr", 31, "claude"], ["pr", 40, "codex"], ["comment", 900, "kimi"]]);
   expect(result.holder?.session).toBe("s-one");
   // A comment claim posted before a pull request holds the issue, whichever kind the later one is.
-  const early = comment(901, marker(7, "glm", "c", "aaaaaaaaaaaaaaaa"));
+  const early = comment(901, marker(7, "kimi", "c", "aaaaaaaaaaaaaaaa"));
   expect(taken(REPO, OPEN, pulls, [early]).holder).toMatchObject({ kind: "comment", comment: 901 });
   expect(taken(REPO, OPEN, [pull(41, marker(7), { created_at: "2026-10-15T08:59:59Z" })], [early]).holder).toMatchObject({ kind: "pr", pr: 41 });
   // A person's pull request that closes the issue takes it, with no marker.
   expect(taken(REPO, OPEN, [pull(5, "Fixes #7")], []).holder).toMatchObject({ pr: 5, family: null, author: "johnrees" });
   // A released comment claim, a closed issue, and a pull request number are never taken.
-  expect(taken(REPO, OPEN, [], [comment(900, marker(7, "glm", "c", "aaaaaaaaaaaaaaaa")), comment(901, releaseMarker({ v: 1, id: "aaaaaaaaaaaaaaaa" }))]).taken).toBe(false);
+  expect(taken(REPO, OPEN, [], [comment(900, marker(7, "kimi", "c", "aaaaaaaaaaaaaaaa")), comment(901, releaseMarker({ v: 1, id: "aaaaaaaaaaaaaaaa" }))]).taken).toBe(false);
   expect(taken(REPO, { ...OPEN, state: "closed" }, pulls, comments).taken).toBe(false);
   expect(taken(REPO, { ...OPEN, pull_request: {} }, pulls, comments).taken).toBe(false);
   // A release by someone without write access releases nothing.
-  expect(taken(REPO, OPEN, [], [comment(900, marker(7, "glm", "c", "aaaaaaaaaaaaaaaa")), comment(901, releaseMarker({ v: 1, id: "aaaaaaaaaaaaaaaa" }), "NONE")]).taken).toBe(true);
+  expect(taken(REPO, OPEN, [], [comment(900, marker(7, "kimi", "c", "aaaaaaaaaaaaaaaa")), comment(901, releaseMarker({ v: 1, id: "aaaaaaaaaaaaaaaa" }), "NONE")]).taken).toBe(true);
   expect(claimsOn(REPO, 7, [pull(31, marker(7), { state: "closed" })], [])).toEqual([]);
 });
 
@@ -93,6 +93,7 @@ test("the label disagrees with the claims when it marks a free issue, or misses 
 test("the session is the harness's own id, AGENT_GH_SESSION first, else a new one", () => {
   expect(sessionId({ CLAUDE_CODE_SESSION_ID: "1a811df7-f1a4", CODEX_THREAD_ID: "t" })).toEqual({ id: "1a811df7-f1a4", generated: false });
   expect(sessionId({ CODEX_THREAD_ID: "thread-9" })).toEqual({ id: "thread-9", generated: false });
+  expect(sessionId({ ANTIGRAVITY_CONVERSATION_ID: "646cbdc7-b361" })).toEqual({ id: "646cbdc7-b361", generated: false });
   expect(sessionId({ AGENT_GH_SESSION: "mine", CLAUDE_CODE_SESSION_ID: "c" })).toEqual({ id: "mine", generated: false });
   expect(sessionId({ CLAUDE_CODE_SESSION_ID: "has space" }, () => "f00d")).toEqual({ id: "f00d", generated: true });
 });
@@ -705,7 +706,7 @@ test("claim --take of a pull request claim refuses uncommitted changes, and a lo
   // A pull request whose marker another take rewrote since the claims were read is left alone.
   const opened = w.state.pulls[0] as Pull;
   const read = w.routes[`GET ${PATH}/pulls/31`] as (body: string, url: URL) => Response;
-  w.routes[`GET ${PATH}/pulls/31`] = () => reply(200, { ...opened, body: `Closes #7.\n${marker(7, "glm", "s-three", parseClaim(opened.body)?.id)}` });
+  w.routes[`GET ${PATH}/pulls/31`] = () => reply(200, { ...opened, body: `Closes #7.\n${marker(7, "kimi", "s-three", parseClaim(opened.body)?.id)}` });
   expect(await take(b.io, 7)).toBe(1);
   expect(b.printed.at(-1)).toBe("agent-gh: #31's claim changed while this take read it; run `agent-gh claims` and take again if it is still another session's");
   expect(sent(w.fake, "POST", `${PATH}/issues/31/comments`)).toHaveLength(1);
@@ -721,11 +722,11 @@ test("claim --take of a pull request claim refuses uncommitted changes, and a lo
   w.routes[`GET ${PATH}/issues/7`] = issue7;
   // Another session's rewrite landing over this one's: the take stands down and puts the clone back, keeping its comment, on which a take from this session would chain.
   w.routes[`PATCH ${PATH}/pulls/31`] = () => {
-    opened.body = `Closes #7.\n${marker(7, "glm", "s-three", parseClaim(opened.body)?.id)}`;
+    opened.body = `Closes #7.\n${marker(7, "kimi", "s-three", parseClaim(opened.body)?.id)}`;
     return reply(200, opened);
   };
   expect(await take(b.io, 7)).toBe(1);
-  expect(b.printed.at(-1)).toBe("agent-gh: #31's claim went to a glm session (s-three) while this take ran, so this session did not take it; run `agent-gh claims`");
+  expect(b.printed.at(-1)).toBe("agent-gh: #31's claim went to a kimi session (s-three) while this take ran, so this session did not take it; run `agent-gh claims`");
   expect(w.fake.log.filter((entry) => entry.method === "DELETE")).toHaveLength(2);
   expect(git.run(["rev-parse", "--abbrev-ref", "HEAD"], b.dir).stdout).toBe("main");
 });
@@ -743,13 +744,13 @@ test("of two sessions taking one claim at once, the one whose take comment is li
     if ((w.state.comments[31] ?? []).length === 2) release();
   };
   const b = session(w.fake, git, git.clone("b"), "codex", "s-two", () => both);
-  const c = session(w.fake, git, git.clone("c"), "glm", "s-three", () => both);
+  const c = session(w.fake, git, git.clone("c"), "kimi", "s-three", () => both);
   const codes = await Promise.all([take(b.io, 7), take(c.io, 7)]);
   expect(codes.sort()).toEqual([0, 1]);
   const won = parseClaim(w.state.pulls[0]?.body ?? "");
   const [winner, loser] = won?.session === "s-two" ? [b, c] : [c, b];
   expect(loser.printed.at(-1)).toBe(
-    `agent-gh: this session took nothing from #31: a ${winner === b ? "codex" : "glm"} session's (${won?.session}) take of it was posted first (https://github.com/johnrees/widget/issues/7#issuecomment-500; if that take was abandoned before it rewrote the marker, delete that comment); run \`agent-gh claims\`, and take again if it is still another session's`,
+    `agent-gh: this session took nothing from #31: a ${winner === b ? "codex" : "kimi"} session's (${won?.session}) take of it was posted first (https://github.com/johnrees/widget/issues/7#issuecomment-500; if that take was abandoned before it rewrote the marker, delete that comment); run \`agent-gh claims\`, and take again if it is still another session's`,
   );
   expect((w.state.comments[31] ?? []).map((item) => parseTake(String((item as { body: string }).body))?.to.session)).toEqual([won?.session]);
   expect(git.run(["rev-parse", "--abbrev-ref", "HEAD"], loser.dir).stdout).toBe("main");
@@ -778,7 +779,7 @@ test("a take whose rewrite went unanswered goes ahead when run again; one whose 
   expect(parseClaim(w.state.pulls[0]?.body ?? "")).toMatchObject({ family: "codex", session: "s-two" });
   expect(git.run(["rev-parse", "HEAD"], b.dir).stdout).toBe(theirs);
   // A pull request closed while a take runs is no claim to take.
-  const c = session(w.fake, git, git.clone("c"), "glm", "s-three");
+  const c = session(w.fake, git, git.clone("c"), "kimi", "s-three");
   const read = w.routes[`GET ${PATH}/pulls/31`] as (body: string, url: URL) => Response;
   let reads = 0;
   w.routes[`GET ${PATH}/pulls/31`] = (body, url) => (++reads === 2 ? reply(200, { ...(w.state.pulls[0] as Pull), state: "closed" }) : read(body, url));
@@ -807,8 +808,8 @@ test("a take comment GitHub stored without answering is found and deleted, so it
   expect(w.state.comments[31]).toEqual([]);
   expect(git.run(["rev-parse", "--abbrev-ref", "HEAD"], b.dir).stdout).toBe("main");
   w.routes[`POST ${PATH}/issues/31/comments`] = post;
-  expect(await take(session(w.fake, git, git.clone("c"), "glm", "s-three").io, 7)).toBe(0);
-  expect(parseClaim(w.state.pulls[0]?.body ?? "")).toMatchObject({ family: "glm", session: "s-three" });
+  expect(await take(session(w.fake, git, git.clone("c"), "kimi", "s-three").io, 7)).toBe(0);
+  expect(parseClaim(w.state.pulls[0]?.body ?? "")).toMatchObject({ family: "kimi", session: "s-three" });
 }, 15_000);
 
 test("claim --take reads a marker that lags its rewrite again, and goes ahead once GitHub shows it", async () => {
@@ -858,7 +859,7 @@ test("claim --take of a comment claim posts a new claim comment for this session
   const race = world({ comments: { 7: [comment(400, marker(7, "claude", "s-one", "aaaaaaaaaaaaaaaa"))] } });
   let first = true;
   race.state.onPost = () => {
-    if (first) (race.state.comments[7] ??= []).push({ ...comment(450, marker(7, "glm", "s-three", "cccccccccccccccc")), created_at: "2026-10-15T11:44:00Z" });
+    if (first) (race.state.comments[7] ??= []).push({ ...comment(450, marker(7, "kimi", "s-three", "cccccccccccccccc")), created_at: "2026-10-15T11:44:00Z" });
     first = false;
   };
   const d = session(race.fake, git, git.clone("d"), "codex", "s-two");
@@ -914,7 +915,7 @@ test("claim --take of a comment claim posts a new claim comment for this session
   expect(await take(g.io, 7)).toBe(0);
   expect(taken(REPO, OPEN, [], lagging.state.comments[7] ?? []).claims.map((item) => item.session)).toEqual(["s-two"]);
   // With another claim behind it, a new comment would fall behind that one, so nothing is taken.
-  const crowded = world({ comments: { 7: [comment(400, marker(7, "claude", "s-one", "aaaaaaaaaaaaaaaa")), { ...comment(401, marker(7, "glm", "s-three", "bbbbbbbbbbbbbbbb")), created_at: "2026-10-15T09:30:00Z" }] } });
+  const crowded = world({ comments: { 7: [comment(400, marker(7, "claude", "s-one", "aaaaaaaaaaaaaaaa")), { ...comment(401, marker(7, "kimi", "s-three", "bbbbbbbbbbbbbbbb")), created_at: "2026-10-15T09:30:00Z" }] } });
   const c = session(crowded.fake, git, git.clone("c"), "codex", "s-two");
   expect(await take(c.io, 7)).toBe(1);
   expect(c.printed.join("\n")).toContain("a new claim comment would fall behind them");

@@ -250,7 +250,7 @@ test("AGENT_GH_FAMILIES limits the families, never drops the read App, and refus
   const all = () => true;
   expect(loginTargets(families, " codex , ,claude", "read", all)).toEqual(["claude", "codex", "read"]);
   expect(loginTargets(families, "", "read", all)).toEqual([...families, "read"]);
-  expect(loginTargets(families, "glm", "read", (name) => name !== "read")).toEqual(["glm"]);
+  expect(loginTargets(families, "kimi", "read", (name) => name !== "read")).toEqual(["kimi"]);
   expect(() => loginTargets(families, "claude,claud", "read", all)).toThrow("AGENT_GH_FAMILIES names claud");
   expect(() => loginTargets(families, "read", "read", all)).toThrow("AGENT_GH_FAMILIES names read");
 });

@@ -11,17 +11,17 @@
     "client_id": "Iv23liUkBrBGwbRrY6eP",
     "bot_user_id": 334194238
   },
+  "gemini": {
+    "slug": "johnrees-gemini",
+    "app_id": 5086103,
+    "client_id": "Iv23liU5yOS8pQGbmHzs",
+    "bot_user_id": 334201061
+  },
   "deepseek": {
     "slug": "johnrees-deepseek",
     "app_id": 5086107,
     "client_id": "Iv23liGkdXw49vRY4REl",
     "bot_user_id": 334201257
-  },
-  "glm": {
-    "slug": "johnrees-glm",
-    "app_id": 5086103,
-    "client_id": "Iv23liU5yOS8pQGbmHzs",
-    "bot_user_id": 334201061
   },
   "kimi": {
     "slug": "johnrees-kimi",

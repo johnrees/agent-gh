@@ -32,11 +32,12 @@ export const FAMILIES: readonly Family[] = [
     hosts: ["api.openai.com", "chatgpt.com"],
   },
   {
-    name: "glm",
-    models: /^glm-/,
-    vendors: ["z-ai", "zai", "zhipuai", "thudm"],
-    providers: ["zai", "zai-coding-plan", "zhipuai", "zhipuai-coding-plan"],
-    hosts: ["api.z.ai", "open.bigmodel.cn"],
+    // Not google-antigravity, whose provider also serves Claude, nor Vertex AI's host, which serves other families too.
+    name: "gemini",
+    models: /^gemini-/,
+    vendors: ["google"],
+    providers: ["google", "google-gemini-cli", "google-vertex"],
+    hosts: ["generativelanguage.googleapis.com"],
   },
   {
     name: "deepseek",
@@ -66,8 +67,8 @@ export const familyNames = (): string[] => FAMILIES.map((family) => family.name)
 const lower = (value: string): string => value.trim().toLowerCase();
 
 /**
- * The family a model id belongs to. Accepts a bare id (`glm-4.6`), a
- * `vendor/id` (`z-ai/glm-4.6`), or a `provider/id` (`zai/glm-4.6`). A vendor
+ * The family a model id belongs to. Accepts a bare id (`gemini-4-neon`), a
+ * `vendor/id` (`google/gemini-4-neon`), or a `provider/id` (`google-vertex/gemini-4-neon`). A vendor
  * and an id that disagree give undefined, never a pick of one.
  */
 export const familyOfModel = (model: string): string | undefined => {

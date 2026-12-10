@@ -30,7 +30,7 @@ test("outside an agent session, agent-gh refuses", async () => {
 test("a family in the registry needs only a login, and is never told to run setup", async () => {
   for (const [env, family] of [
     [{ CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", GH_REPO: "johnrees/penmon" }, "claude"],
-    [{ PI_SESSION_ID: "p", PI_PROVIDER: "zai", PI_MODEL: "glm-4.6", GH_REPO: "johnrees/penmon" }, "glm"],
+    [{ PI_SESSION_ID: "p", PI_PROVIDER: "google", PI_MODEL: "gemini-4-neon", GH_REPO: "johnrees/penmon" }, "gemini"],
   ] as const) {
     const result = await cli(["pr", "view"], env);
     expect(result.code).toBe(1);
@@ -66,7 +66,7 @@ test("an IDE terminal's CLAUDECODE is a person, and opencode must declare its mo
 });
 
 test("agents cannot run setup, for any family", async () => {
-  const result = await cli(["setup", "glm"], { CODEX_THREAD_ID: "t" });
+  const result = await cli(["setup", "gemini"], { CODEX_THREAD_ID: "t" });
   expect(result).toMatchObject({
     code: 1,
     stderr:
@@ -91,7 +91,7 @@ test("an unknown family for setup prints usage listing the families", async () =
   const result = await cli(["setup", "mistral"], {});
   expect(result.code).toBe(1);
   expect(result.stderr).toStartWith("usage:");
-  expect(result.stderr).toContain("(claude, codex, glm, deepseek, kimi, qwen, read, or orchestrator)");
+  expect(result.stderr).toContain("(claude, codex, gemini, deepseek, kimi, qwen, read, or orchestrator)");
 });
 
 test("agent-gh git, from older releases, is plain git with a note, in or out of an agent session", async () => {

@@ -1163,25 +1163,44 @@ export const spawnReviewer = async (
 // The reviewer only reads: agent-gh has already run the checks. Codex runs in its read-only
 // sandbox, set through config: `codex exec review` takes no `-s` (v0.162 refuses it), and
 // `-c` works for both commands. Claude runs restricted to its own settings, with git's read
-// commands the only shell commands it is allowed.
+// commands the only shell commands it is allowed. agy (Gemini) runs in plan mode, which
+// writes no file, with git's read commands its only allowed shell commands: `--settings`
+// replaces the allow-list of the user's own settings, and headless agy denies any command
+// not on it. agy takes its prompt only as `-p`'s value, never on stdin, and never `--agent`,
+// which bills Gemini quota four times over.
+const READ_COMMANDS = ["git diff", "git log", "git show"];
 const CODEX_ACCESS = ["-c", 'sandbox_mode="read-only"'];
 const CLAUDE_ACCESS = [
   "--restricted", "--tools", "Read,Grep,Glob,Bash",
-  "--allowedTools", ["git diff", "git log", "git show"].map((command) => `Bash(${command}:*)`).join(","),
+  "--allowedTools", READ_COMMANDS.map((command) => `Bash(${command}:*)`).join(","),
   "--permission-mode", "dontAsk", "--no-session-persistence",
 ];
+const GEMINI_ACCESS = ["--mode", "plan", "--settings", JSON.stringify({ permissions: { allow: READ_COMMANDS.map((command) => `command(${command})`) } })];
 
-/** The reviewer command for a full review, answering in REVIEW_SCHEMA. */
-export const fullCommand = (reviewer: Reviewer, effort: Effort, files: { readonly schema: string; readonly out: string }): string[] =>
-  reviewer.family === "codex"
-    ? ["codex", "exec", "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "--output-schema", files.schema, "-o", files.out, "-"]
-    : ["claude", "-p", "--model", reviewer.model, "--effort", effort, "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), ...CLAUDE_ACCESS];
+const agy = (reviewer: Reviewer, effort: Effort): string[] => ["agy", "--model", reviewer.model, "--effort", effort, ...GEMINI_ACCESS];
 
-/** The reviewer command for a sweep: plain text, no ticket. */
-export const sweepCommand = (reviewer: Reviewer, effort: Effort, base: string, out: string): string[] =>
-  reviewer.family === "codex"
-    ? ["codex", "exec", "review", "--base", base, "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "-o", out]
-    : ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...CLAUDE_ACCESS];
+/** A reviewer's command and what it reads on stdin. */
+export type Invocation = { readonly command: string[]; readonly stdin: string };
+
+/** The reviewer command for a full review of `prompt`, answering in REVIEW_SCHEMA. */
+export const fullCommand = (reviewer: Reviewer, effort: Effort, files: { readonly schema: string; readonly out: string }, prompt: string): Invocation => {
+  if (reviewer.family === "codex") {
+    return { command: ["codex", "exec", "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "--output-schema", files.schema, "-o", files.out, "-"], stdin: prompt };
+  }
+  const json = ["--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA)];
+  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), ...json, "-p", prompt], stdin: "" };
+  return { command: ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...json, ...CLAUDE_ACCESS], stdin: prompt };
+};
+
+/** The reviewer command for a sweep of the changes since `base`: plain text, no ticket. */
+export const sweepCommand = (reviewer: Reviewer, effort: Effort, base: string, out: string): Invocation => {
+  // `codex exec review` takes no prompt beside --base.
+  if (reviewer.family === "codex") {
+    return { command: ["codex", "exec", "review", "--base", base, "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "-o", out], stdin: "" };
+  }
+  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), "-p", sweepPrompt(base)], stdin: "" };
+  return { command: ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...CLAUDE_ACCESS], stdin: sweepPrompt(base) };
+};
 
 /** The pull request's base as GitHub reports it: its branch, and the merge base of the reviewed head. */
 export type PullBase = { readonly ref: string; readonly sha: string };
@@ -1268,12 +1287,13 @@ export const spawnCheck = async (command: string, cwd: string, env: Env, timeout
   }
 };
 
-/** Reads a reviewer's structured answer from its output file (codex) or stdout (claude). */
+/** Reads a reviewer's structured answer from its output file (codex) or stdout (claude, and agy, which names its text `response`). */
 const answer = async (io: ReviewIo, reviewer: Reviewer, stdout: string, out: string): Promise<Review> => {
   try {
     if (reviewer.family === "codex") return parseReview(JSON.parse(await io.readFile(out)));
     const result = record(JSON.parse(stdout));
-    return parseReview(typeof result.structured_output === "object" ? result.structured_output : JSON.parse(text(result.result)));
+    if (typeof result.structured_output === "object") return parseReview(result.structured_output);
+    return parseReview(JSON.parse(text(reviewer.family === "gemini" ? result.response : result.result)));
   } catch (error) {
     if (error instanceof Failure) throw error;
     throw new Failure("reviewing", `the ${reviewer.family} reviewer's answer is not JSON`);
@@ -1285,7 +1305,8 @@ export const reviewerEnv = (env: Env): Record<string, string> => {
   const drop = new Set(HARNESSES.flatMap((harness) => harness.rules.flat().map((condition) => condition.name)));
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
-    if (value !== undefined && !drop.has(name) && !name.startsWith("AGENT_GH_")) out[name] = value;
+    // ANTIGRAVITY_*: agy's session variables, so an agy reviewer started from an agy session runs as a session of its own.
+    if (value !== undefined && !drop.has(name) && !name.startsWith("AGENT_GH_") && !name.startsWith("ANTIGRAVITY_")) out[name] = value;
   }
   // mise's shim for the reviewer CLI prints its tools banner to stdout, which would corrupt the answer.
   out.MISE_QUIET = "1";
@@ -1590,7 +1611,8 @@ export const reviewFull = async (io: ReviewIo, options: FullOptions): Promise<vo
     const prior = await priorReview(io, target, head, required === undefined ? undefined : reviewer.family);
     // A fresh clone: the reviewer reads the commit as pushed, never what the checks built or changed.
     const prompt = fullPrompt({ repo: slug(io.repo), pull: target, ticket: tick, mergeBase, head, checklist: config.checklist, checks, blockOn: config.blockOn, prior });
-    const result = await inClone(io, head, (cwd) => io.runReviewer(fullCommand(reviewer, effort, files), prompt, cwd), base);
+    const { command, stdin } = fullCommand(reviewer, effort, files, prompt);
+    const result = await inClone(io, head, (cwd) => io.runReviewer(command, stdin, cwd), base);
     if (result.code !== 0) throw new Failure(stage, `the ${reviewer.family} reviewer exited with ${result.code}`);
     const answered = await answer(io, reviewer, result.stdout, files.out);
     // Each finding's id, in its posted marker and the printed JSON: what `agent-gh reply` answers. New for each review.
@@ -1659,13 +1681,13 @@ export const reviewSweep = async (io: ReviewIo, options: SweepOptions): Promise<
   const reviewer = reviewerFor(config, io.family);
   const out = join(io.tempDir(), "sweep.md");
   io.print(`agent-gh: ${reviewer.model} (${reviewer.family}) at ${effort} is sweeping the changes since ${base}`);
-  // `codex exec review` takes no prompt beside --base; claude reads the instructions on stdin.
   // The clone has the caller's objects but not its refs: the base goes in as a commit, under a name of its own.
   const baseSha = await io.git(["rev-parse", "--verify", "-q", `${base}^{commit}`]);
   if (baseSha === undefined) throw new Failure(stage, `${base} is not a commit here`);
   const result = await inClone(io, head, async (cwd) => {
     if ((await io.git(["-C", cwd, "update-ref", `refs/heads/${SWEEP_BASE}`, baseSha])) === undefined) throw new Failure(stage, `could not give the clone ${base}`);
-    return io.runReviewer(sweepCommand(reviewer, effort, SWEEP_BASE, out), reviewer.family === "codex" ? "" : sweepPrompt(SWEEP_BASE), cwd);
+    const { command, stdin } = sweepCommand(reviewer, effort, SWEEP_BASE, out);
+    return io.runReviewer(command, stdin, cwd);
   });
   if (result.code !== 0) throw new Failure(stage, `the ${reviewer.family} reviewer exited with ${result.code}`);
   io.out(`${reviewer.family === "codex" ? await io.readFile(out) : result.stdout}`.trimEnd() + "\n");

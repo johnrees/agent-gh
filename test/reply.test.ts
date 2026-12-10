@@ -272,6 +272,7 @@ test("the session a notify or reply records is the harness's own id", () => {
   expect(sessionId({ CLAUDE_CODE_SESSION_ID: "0f6e-1" })).toBe("claude:0f6e-1");
   expect(sessionId({ CODEX_THREAD_ID: "t1", CODEX_SESSION_ID: "s1" })).toBe("codex:t1");
   expect(sessionId({ PI_SESSION_ID: "p1" })).toBe("pi:p1");
+  expect(sessionId({ ANTIGRAVITY_CONVERSATION_ID: "646cbdc7-b361" })).toBe("agy:646cbdc7-b361");
   expect(sessionId({ OPENCODE_TERMINAL: "1" })).toBeUndefined();
   expect(sessionId({ CLAUDE_CODE_SESSION_ID: "a b" })).toBeUndefined();
 });

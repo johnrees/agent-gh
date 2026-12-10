@@ -332,7 +332,7 @@ test("next reads every page of the open pull requests and of an issue's comments
   const other = Array.from({ length: 100 }, (_, index) => ({ number: 100 + index, state: "open", body: "Unrelated", user: { login: "johnrees" }, head: { ref: `x-${index}` } }));
   const pulls = [...other, { number: 300, state: "open", body: `Closes #8.\n${claimMarker({ v: 1, issue: 8, family: "codex", session: "late", id: "0123456789abcdef" })}`, user: { login: "johnrees" }, head: { ref: "codex/8-x" } }];
   const chatter = Array.from({ length: 100 }, (_, index) => ({ id: index + 1, body: "Noted", author_association: "OWNER", user: { login: "johnrees" } }));
-  const comments = [...chatter, { id: 900, body: claimMarker({ v: 1, issue: 7, family: "glm", session: "late", id: "fedcba9876543210" }), author_association: "OWNER", user: { login: "johnrees" } }];
+  const comments = [...chatter, { id: 900, body: claimMarker({ v: 1, issue: 7, family: "kimi", session: "late", id: "fedcba9876543210" }), author_association: "OWNER", user: { login: "johnrees" } }];
   const fake = fakeGitHub({
     [`GET ${PATH}`]: () => reply(200, { default_branch: "main" }),
     [`GET ${PATH}/pulls`]: (_, url) => reply(200, pages(pulls, url)),
