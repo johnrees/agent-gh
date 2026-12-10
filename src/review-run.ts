@@ -1163,19 +1163,22 @@ export const spawnReviewer = async (
 // The reviewer only reads: agent-gh has already run the checks. Codex runs in its read-only
 // sandbox, set through config: `codex exec review` takes no `-s` (v0.162 refuses it), and
 // `-c` works for both commands. Claude runs restricted to its own settings, with git's read
-// commands the only shell commands it is allowed. agy (Gemini) runs in plan mode, which
-// writes no file, with git's read commands its only allowed shell commands: `--settings`
-// replaces the allow-list of the user's own settings, and headless agy denies any command
-// not on it. agy takes its prompt only as `-p`'s value, never on stdin, and never `--agent`,
-// which bills Gemini quota four times over.
+// commands the only shell commands it is allowed. agy (Gemini) runs in plan mode with an
+// allow-list of read commands: `--settings` replaces the user's own allow-list, and agy
+// refuses compound commands and redirection outside the workspace, which is the throwaway
+// clone. A denied command ends a headless agy run with no answer, so its list is wider than
+// Claude's and its prompt names it. agy takes its prompt only as `-p`'s value, never on
+// stdin, and never `--agent`, which bills Gemini quota four times over.
 const READ_COMMANDS = ["git diff", "git log", "git show"];
+const GEMINI_COMMANDS = [...READ_COMMANDS, "git grep", "git blame", "git status", "ls", "cat", "head", "tail", "wc", "grep"];
+const GEMINI_NOTE = `\n\nYour only shell commands are ${GEMINI_COMMANDS.map((command) => `\`${command}\``).join(", ")}, each run alone (no \`&&\`, \`;\` or pipes); any other command ends this review with no answer. Read files with your file tools.`;
 const CODEX_ACCESS = ["-c", 'sandbox_mode="read-only"'];
 const CLAUDE_ACCESS = [
   "--restricted", "--tools", "Read,Grep,Glob,Bash",
   "--allowedTools", READ_COMMANDS.map((command) => `Bash(${command}:*)`).join(","),
   "--permission-mode", "dontAsk", "--no-session-persistence",
 ];
-const GEMINI_ACCESS = ["--mode", "plan", "--settings", JSON.stringify({ permissions: { allow: READ_COMMANDS.map((command) => `command(${command})`) } })];
+const GEMINI_ACCESS = ["--mode", "plan", "--settings", JSON.stringify({ permissions: { allow: GEMINI_COMMANDS.map((command) => `command(${command})`) } })];
 
 const agy = (reviewer: Reviewer, effort: Effort): string[] => ["agy", "--model", reviewer.model, "--effort", effort, ...GEMINI_ACCESS];
 
@@ -1188,7 +1191,7 @@ export const fullCommand = (reviewer: Reviewer, effort: Effort, files: { readonl
     return { command: ["codex", "exec", "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "--output-schema", files.schema, "-o", files.out, "-"], stdin: prompt };
   }
   const json = ["--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA)];
-  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), ...json, "-p", prompt], stdin: "" };
+  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), ...json, "-p", prompt + GEMINI_NOTE], stdin: "" };
   return { command: ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...json, ...CLAUDE_ACCESS], stdin: prompt };
 };
 
@@ -1198,7 +1201,7 @@ export const sweepCommand = (reviewer: Reviewer, effort: Effort, base: string, o
   if (reviewer.family === "codex") {
     return { command: ["codex", "exec", "review", "--base", base, "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, ...CODEX_ACCESS, "--ephemeral", "-o", out], stdin: "" };
   }
-  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), "-p", sweepPrompt(base)], stdin: "" };
+  if (reviewer.family === "gemini") return { command: [...agy(reviewer, effort), "-p", sweepPrompt(base) + GEMINI_NOTE], stdin: "" };
   return { command: ["claude", "-p", "--model", reviewer.model, "--effort", effort, ...CLAUDE_ACCESS], stdin: sweepPrompt(base) };
 };
 

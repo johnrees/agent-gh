@@ -1787,18 +1787,22 @@ test("the Gemini reviewer runs agy in plan mode with git's read commands its onl
   const gemini = { family: "gemini", model: "gemini-4-neon" } as const;
   const full = fullCommand(gemini, "xhigh", { schema: "s.json", out: "o.json" }, "review this");
   // `--settings` replaces the user's own allow-list, so nothing else they allowed (gh, say) reaches the reviewer.
-  expect(full).toEqual({
-    command: [
-      "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan",
-      "--settings", '{"permissions":{"allow":["command(git diff)","command(git log)","command(git show)"]}}',
-      "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), "-p", "review this",
-    ],
-    stdin: "",
-  });
+  const allow = ["git diff", "git log", "git show", "git grep", "git blame", "git status", "ls", "cat", "head", "tail", "wc", "grep"];
+  expect(full.command.slice(0, -1)).toEqual([
+    "agy", "--model", "gemini-4-neon", "--effort", "xhigh", "--mode", "plan",
+    "--settings", JSON.stringify({ permissions: { allow: allow.map((command) => `command(${command})`) } }),
+    "--output-format", "json", "--json-schema", JSON.stringify(REVIEW_SCHEMA), "-p",
+  ]);
+  expect(full.stdin).toBe("");
+  // A denied command ends a headless agy run with no answer, so the prompt names the commands it has.
+  const said = full.command.at(-1) ?? "";
+  expect(said.startsWith("review this\n\nYour only shell commands are `git diff`")).toBe(true);
+  expect(said).toContain("any other command ends this review with no answer");
   // `--agent` bills Gemini quota four times over.
   expect(full.command).not.toContain("--agent");
   const sweep = sweepCommand(gemini, "high", "agent-gh-sweep-base", "o.md");
-  expect(sweep.command.slice(-2)).toEqual(["-p", sweepPrompt("agent-gh-sweep-base")]);
+  expect(sweep.command.at(-2)).toBe("-p");
+  expect(sweep.command.at(-1)?.startsWith(sweepPrompt("agent-gh-sweep-base"))).toBe(true);
   expect(sweep.stdin).toBe("");
 });
 

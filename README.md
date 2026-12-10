@@ -93,7 +93,7 @@ In any repository, an agent session's `gh pr merge`, and a `gh api` call that me
 
 ```json
 {
-  "reviewers": { "codex": { "model": "gpt-6-astra" }, "claude": { "model": "claude-opus-5-5" } },
+  "reviewers": { "codex": { "model": "gpt-6.2-sol" }, "claude": { "model": "claude-opus-5-5" }, "gemini": { "model": "gemini-4-neon" } },
   "effort": {
     "default": "high",
     "rules": [
