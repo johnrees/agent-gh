@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { commitMsg } from "./commit-msg.ts";
 import { doctor, install } from "./install.ts";
 import { defaultReviewIo, EFFORTS, type Effort, review } from "./review.ts";
+import { defaultSetupRepoIo, setupRepo } from "./setup-repo.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `usage:
@@ -11,6 +12,7 @@ const USAGE = `usage:
   agent-gh commit-msg <file>
   agent-gh install
   agent-gh doctor
+  agent-gh setup-repo [OWNER/REPO] [--bot USER]
   agent-gh --version`;
 
 const parseArgs = (args: readonly string[]) => {
@@ -54,6 +56,19 @@ const main = async (argv: readonly string[]): Promise<number> => {
   if (cmd === "doctor") {
     if (rest.length) { console.error(USAGE); return 1; }
     return doctor({ home: homedir(), agentGh: "agent-gh", env: process.env, print: console.log });
+  }
+  if (cmd === "setup-repo") {
+    let repo: string | undefined;
+    let bot: string | undefined;
+    for (let i = 0; i < rest.length; i++) {
+      const a = rest[i] as string;
+      if (a === "--repo" && rest[i + 1] !== undefined) { repo = rest[++i]; continue; }
+      if (a === "--bot" && rest[i + 1] !== undefined) { bot = rest[++i]; continue; }
+      if (!a.startsWith("-") && repo === undefined) { repo = a; continue; }
+      console.error(USAGE);
+      return 1;
+    }
+    return setupRepo(defaultSetupRepoIo(process.env), { ...(repo !== undefined ? { repo } : {}), ...(bot !== undefined ? { bot } : {}) });
   }
   if (cmd === "review" || cmd === "sweep") {
     const isSweep = cmd === "sweep" || rest[0] === "sweep";
