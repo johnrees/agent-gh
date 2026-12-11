@@ -12,7 +12,7 @@ const USAGE = `usage:
   agent-gh commit-msg <file>
   agent-gh install
   agent-gh doctor
-  agent-gh setup-repo [OWNER/REPO] [--bot USER]
+  agent-gh setup-repo [OWNER/REPO] [--bot USER] [--approvals N]
   agent-gh --version`;
 
 const parseArgs = (args: readonly string[]) => {
@@ -60,15 +60,21 @@ const main = async (argv: readonly string[]): Promise<number> => {
   if (cmd === "setup-repo") {
     let repo: string | undefined;
     let bot: string | undefined;
+    let approvals: number | undefined;
     for (let i = 0; i < rest.length; i++) {
       const a = rest[i] as string;
       if (a === "--repo" && rest[i + 1] !== undefined) { repo = rest[++i]; continue; }
       if (a === "--bot" && rest[i + 1] !== undefined) { bot = rest[++i]; continue; }
+      if (a === "--approvals" && rest[i + 1] !== undefined) { approvals = num(rest[++i]); continue; }
       if (!a.startsWith("-") && repo === undefined) { repo = a; continue; }
       console.error(USAGE);
       return 1;
     }
-    return setupRepo(defaultSetupRepoIo(process.env), { ...(repo !== undefined ? { repo } : {}), ...(bot !== undefined ? { bot } : {}) });
+    return setupRepo(defaultSetupRepoIo(process.env), {
+      ...(repo !== undefined ? { repo } : {}),
+      ...(bot !== undefined ? { bot } : {}),
+      ...(approvals !== undefined ? { approvals } : {}),
+    });
   }
   if (cmd === "review" || cmd === "sweep") {
     const isSweep = cmd === "sweep" || rest[0] === "sweep";

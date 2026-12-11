@@ -48,7 +48,7 @@ test("setupRepo sets squash+auto-merge, protects first, creates rulesets + immut
   expect(JSON.parse(calls[mergeSettings]?.stdin ?? "{}")).toEqual(REPO_SETTINGS);
   const posted = calls.filter((c) => c.args[2] === "POST" && c.args[3] === "repos/johnrees/widget/rulesets").map((c) => JSON.parse(c.stdin ?? "{}"));
   expect(posted).toEqual([...RULESETS]);
-  expect(logs).toContain("agent-gh: configured squash-only PRs and auto-merge");
+  expect(logs).toContain("agent-gh: configured squash-only PRs, auto-merge, and delete branch on merge");
   expect(logs).toContain('agent-gh: created ruleset "agent-gh: default branch"');
   expect(logs).toContain('agent-gh: created ruleset "agent-gh: release tags"');
   expect(logs).toContain("agent-gh: enabled immutable releases");
@@ -144,11 +144,11 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
     conditions: { ref_name: { include: string[]; exclude: string[] } };
     rules: { type: string; parameters?: Record<string, unknown> }[];
   };
-  // Preserves extra protected refs, admin-added CI check, 2 approvals, CODEOWNERS, last-push approval; enforces ~DEFAULT_BRANCH, squash, stale dismissal, and strips v1 agent-review.
+  // Preserves extra protected refs, admin-added CI check, CODEOWNERS, last-push approval; enforces ~DEFAULT_BRANCH, default 0 approvals, squash, stale dismissal, and strips v1 agent-review.
   expect(put10.conditions.ref_name).toEqual({ include: ["refs/heads/release/*", "~DEFAULT_BRANCH"], exclude: [] });
   expect(put10.rules.find((r) => r.type === "required_status_checks")?.parameters?.required_status_checks).toEqual([{ context: "ci" }]);
   expect(put10.rules.find((r) => r.type === "pull_request")?.parameters).toEqual({
-    required_approving_review_count: 2,
+    required_approving_review_count: 0,
     require_code_owner_review: true,
     require_last_push_approval: true,
     dismiss_stale_reviews_on_push: true,
@@ -185,6 +185,7 @@ test("setupRepo rejects empty args, non-admin callers, duplicate rulesets, admin
   });
 
   await expect(setupRepo(baseIo(), { repo: "", bot: "johnreesbot" })).rejects.toThrow("invalid repo");
+  await expect(setupRepo(baseIo(), { repo: "johnrees/widget", bot: "johnreesbot", approvals: 11 })).rejects.toThrow("--approvals");
   await expect(setupRepo(baseIo(), { repo: "johnrees/..", bot: "johnreesbot" })).rejects.toThrow("invalid repo");
   await expect(setupRepo(baseIo(), { repo: "johnrees/widget", bot: "" })).rejects.toThrow("invalid GitHub username");
   await expect(setupRepo(baseIo(), { repo: "johnrees/widget", bot: "johnrees" })).rejects.toThrow("must differ from admin");
