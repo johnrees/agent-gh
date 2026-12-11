@@ -9,7 +9,7 @@ GitHub itself handles access control via a **bot collaborator account** and nati
 
 ## Machine Setup
 
-1. Create a GitHub machine account (allowed by GitHub's ToS for automation) with a classic PAT carrying only the `repo` scope (no `workflow` scope).
+1. Create a GitHub machine account (allowed by GitHub's ToS for automation) with a classic PAT carrying only `repo` and `read:org` (no `workflow` scope).
 2. Authenticate `gh` and HTTPS git pushes as that bot on agent machines (or per-harness `GH_CONFIG_DIR` on a shared laptop — ensure agent pushes use HTTPS via the bot's `gh` credential helper, never your personal SSH key):
    ```sh
    gh auth login --git-protocol https
@@ -29,11 +29,17 @@ GitHub itself handles access control via a **bot collaborator account** and nati
 
 ## New Repo Setup
 
-1. **Invite the bot account** as a Collaborator (Write access, never Admin).
-2. **Add GitHub Rulesets** (with **Repository Admin** on the bypass list so you keep full bypass while the bot is blocked):
-   - **Branch ruleset (`main`):** require a PR, require conversation resolution, block force-push/delete, and optionally `CODEOWNERS` for sensitive paths (`.github/**`, `schema/**`).
-   - **Tag ruleset (`v*`):** restrict create, update, and delete; enable **Immutable Releases** in repo settings.
-3. **(Optional)** Add `.github/agent-review.json` if you want repo-specific checks or reviewer models (`agent-gh review` works without it using defaults):
+Run `agent-gh setup-repo` as the repo admin (e.g. via `GH_CONFIG_DIR=~/.config/gh-john` while default `gh` stays on the bot):
+
+```sh
+GH_CONFIG_DIR=~/.config/gh-john agent-gh setup-repo [OWNER/REPO] [--bot USER]
+```
+
+This idempotently protects the repo first and invites the bot last:
+1. **Branch ruleset (`~DEFAULT_BRANCH`):** requires a PR (1 approval, dismisses stale reviews on push, requires conversation resolution), blocks force-push/delete, with **Repository Admin** bypass.
+2. **Tag ruleset (`v*`):** restricts create, update, and delete (with **Repository Admin** bypass) and enables **Immutable Releases**.
+3. **Collaborator:** invites the bot with Write access (never Admin), auto-accepting the invite when default `gh` is logged in as the bot.
+4. **(Optional)** Add `.github/agent-review.json` if you want repo-specific checks or reviewer models (`agent-gh review` works without it using defaults):
    ```json
    {
      "reviewers": {
@@ -54,6 +60,7 @@ agent-gh sweep  [--base REF] [--reviewer F] [--model M] [--effort E]   (alias: r
 agent-gh commit-msg <file>
 agent-gh install
 agent-gh doctor
+agent-gh setup-repo [OWNER/REPO] [--bot USER]
 agent-gh --version
 ```
 
