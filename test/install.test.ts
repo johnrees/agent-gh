@@ -67,7 +67,10 @@ test("install removes all retired v1 wiring while preserving user config, and do
   expect(git(["config", "--global", "--get", "hook.agent-gh-push.command"]).exitCode).not.toBe(0);
   expect(git(["config", "--global", "--get", "credential.https://github.com.helper"]).exitCode).not.toBe(0);
   expect(git(["config", "--global", "--get", "url.https://agent-push@github.com/.pushInsteadOf"]).exitCode).not.toBe(0);
-  expect(git(["config", "--global", "--get-all", "url.https://github.com/.insteadOf"]).stdout.toString().trim()).toBe("custom-keep:");
+  expect(git(["config", "--global", "--get-all", "url.https://github.com/.insteadOf"]).stdout.toString().trim().split("\n")).toEqual([
+    "git@github.com:",
+    "custom-keep:",
+  ]);
 
   const postLogs: string[] = [];
   doctor(deps(postLogs));

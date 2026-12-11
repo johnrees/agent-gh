@@ -25,7 +25,6 @@ const RC_BEGIN = "# >>> agent-gh >>>";
 const RC_END = "# <<< agent-gh <<<";
 const DOC_BEGIN = "<!-- >>> agent-gh >>> -->";
 const DOC_END = "<!-- <<< agent-gh <<< -->";
-const SSH_GITHUB = ["git@github.com:", "ssh://git@github.com/", "git+ssh://git@github.com/", "ssh+git://git@github.com/", "ssh://git@ssh.github.com:443/"] as const;
 const PUSH_SECTION = "url.https://agent-push@github.com/";
 
 const gitAll = (env: Env, key: string): string[] => {
@@ -155,11 +154,6 @@ const cleanupV1 = (deps: Deps): string[] => {
   if (hadPush) {
     run(["git", "config", "--global", "--remove-section", PUSH_SECTION], deps.env);
     removed.push("git agent-push pushInsteadOf");
-  }
-  if (hadCred || hadPush) {
-    for (const prefix of SSH_GITHUB) {
-      run(["git", "config", "--global", "--fixed-value", "--unset-all", "url.https://github.com/.insteadOf", prefix], deps.env);
-    }
   }
 
   const claude = readClaudeSettings(deps.home);
