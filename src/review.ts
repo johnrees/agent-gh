@@ -331,19 +331,27 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   if (postPr && postPr.head && postPr.head !== head) {
     throw new Error(`HEAD (${head.slice(0, 8)}) is not PR #${postPr.number}'s pushed head (${postPr.head.slice(0, 8)}); push first or pass --no-post`);
   }
+  if (postPr && options.base) {
+    throw new Error("--base cannot be used when posting a PR review; omit --base or pass --no-post");
+  }
 
   let baseRef = options.base;
   let baseBranch: string | undefined;
   if (!baseRef) {
     if (pr?.base) {
       const targets = pr.repo ? [`https://github.com/${pr.repo}.git`, `git@github.com:${pr.repo}.git`] : ["origin"];
-      let fetched = false;
-      for (const target of targets) {
-        if ((await io.git(["fetch", "-q", target, `refs/heads/${pr.base}`])) !== undefined) { fetched = true; break; }
+      const tmpRef = `refs/agent-gh/base-${process.pid}-${Date.now()}`;
+      try {
+        let fetched = false;
+        for (const target of targets) {
+          if ((await io.git(["fetch", "-q", "--no-tags", target, `+refs/heads/${pr.base}:${tmpRef}`])) !== undefined) { fetched = true; break; }
+        }
+        if (!fetched) throw new Error(`could not fetch ${pr.base} from ${targets[0]}`);
+        baseRef = await io.git(["rev-parse", tmpRef]);
+        if (!baseRef) throw new Error(`could not resolve fetched ${pr.base}`);
+      } finally {
+        await io.git(["update-ref", "-d", tmpRef]);
       }
-      if (!fetched) throw new Error(`could not fetch ${pr.base} from ${targets[0]}`);
-      baseRef = await io.git(["rev-parse", "FETCH_HEAD"]);
-      if (!baseRef) throw new Error(`could not resolve fetched ${pr.base}`);
       baseBranch = pr.base;
     } else {
       const sym = await io.git(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
@@ -377,7 +385,7 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
     }
   }
 
-  const log = (await io.git(["log", "--no-merges", "--format=%(trailers:key=Agent-Model,valueonly,separator=%x1f)%x1d%(trailers:key=Agent-Harness,valueonly,separator=%x1f)%x1e", `${mergeBase}..${head}`])) ?? "";
+  const log = (await io.git(["log", "--format=%(trailers:key=Agent-Model,valueonly,separator=%x1f)%x1d%(trailers:key=Agent-Harness,valueonly,separator=%x1f)%x1e", `${mergeBase}..${head}`])) ?? "";
   const commitAuthors = authorsFromCommits(log);
   const sessionFamily = detectIdentity(io.env)?.family;
   const authors = commitAuthors.length > 0 ? commitAuthors : sessionFamily ? [sessionFamily] : [];

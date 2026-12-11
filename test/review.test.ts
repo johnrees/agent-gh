@@ -108,9 +108,9 @@ test("geminiWorkspace strips customizations, relocates root rule files, and bloc
   expect(existsSync(join(dir, "repo-AGENTS.md"))).toBe(false);
 });
 
-test("review runs checks, posts via gh pr review, ignores untrusted HEAD config, handles HEAD~N, and cleans temp dirs", async () => {
+test("review runs checks, posts via gh pr review, blocks --base when posting, ignores untrusted HEAD config, handles HEAD~N, and cleans temp dirs", async () => {
   const repo = makeRepo();
-  repo.commit("a.txt", "one\n", "base");
+  const base = repo.commit("a.txt", "one\n", "base");
   repo.gitSync(["checkout", "-q", "-b", "feat"]);
   const head = repo.commit("a.txt", "one\ntwo\n", "add two\n\nAgent-Harness: claude\nAgent-Model: claude-opus-5-5");
 
@@ -121,7 +121,12 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
 
   const io: ReviewIo = {
     env: { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1" },
-    git: repo.git,
+    git: async (args) => {
+      if (args[0] === "fetch") return "";
+      if (args[0] === "rev-parse" && args[1]?.startsWith("refs/agent-gh/base-")) return base;
+      if (args[0] === "update-ref") return "";
+      return repo.git(args);
+    },
     available: () => true,
     gh: async (args, stdin) => {
       if (args[0] === "pr" && args[1] === "view") {
@@ -151,7 +156,8 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
     out: (t) => { stdout += t; },
   };
 
-  expect(await review(io, { base: "main" })).toBe(0);
+  await expect(review(io, { base: "main" })).rejects.toThrow("--base cannot be used when posting");
+  expect(await review(io)).toBe(0);
   expect(ran[0]?.cmd[0]).toBe("codex");
   expect(posted).toHaveLength(1);
   const payload = JSON.parse(posted[0]?.body ?? "{}") as { commit_id?: string; event?: string; body?: string };
@@ -177,7 +183,7 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
   expect(temps.every((d) => !existsSync(d))).toBe(true);
 });
 
-test("review falls back to SSH on pr.repo (never origin), pins FETCH_HEAD, and uses captured head SHA for merge-base", async () => {
+test("review falls back to SSH on pr.repo (never origin), uses an isolated fetch ref, includes merge authors, and uses captured head SHA", async () => {
   const repo = makeRepo();
   const base = repo.commit("a.txt", "one\n", "base");
   repo.gitSync(["checkout", "-q", "-b", "feat"]);
@@ -188,8 +194,9 @@ test("review falls back to SSH on pr.repo (never origin), pins FETCH_HEAD, and u
     env: {},
     git: async (args) => {
       (gitCalls as string[][]).push([...args]);
-      if (args[0] === "fetch") return args[2] === "git@github.com:johnrees/private.git" ? "" : undefined;
-      if (args[0] === "rev-parse" && args[1] === "FETCH_HEAD") return base;
+      if (args[0] === "fetch") return args[3] === "git@github.com:johnrees/private.git" ? "" : undefined;
+      if (args[0] === "rev-parse" && args[1]?.startsWith("refs/agent-gh/base-")) return base;
+      if (args[0] === "update-ref") return "";
       return repo.git(args);
     },
     available: () => true,
@@ -211,7 +218,10 @@ test("review falls back to SSH on pr.repo (never origin), pins FETCH_HEAD, and u
 
   expect(await review(io, { post: false })).toBe(0);
   const fetches = gitCalls.filter((c) => c[0] === "fetch");
-  expect(fetches.map((c) => c[2])).toEqual(["https://github.com/johnrees/private.git", "git@github.com:johnrees/private.git"]);
+  expect(fetches.map((c) => c[3])).toEqual(["https://github.com/johnrees/private.git", "git@github.com:johnrees/private.git"]);
+  expect(fetches[0]?.[4]).toMatch(/^\+refs\/heads\/main:refs\/agent-gh\/base-/);
+  expect(gitCalls.some((c) => c[0] === "update-ref" && c[1] === "-d" && c[2]?.startsWith("refs/agent-gh/base-"))).toBe(true);
+  expect(gitCalls.filter((c) => c[0] === "log").every((c) => !c.includes("--no-merges"))).toBe(true);
   const mergeBases = gitCalls.filter((c) => c[0] === "merge-base");
   expect(mergeBases).toEqual([["merge-base", head, base]]);
   const shows = gitCalls.filter((c) => c[0] === "show");

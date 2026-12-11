@@ -90,7 +90,10 @@ test("install preserves coexisting GitHub credential helpers and ~/.local/bin PA
   );
 
   expect(install({ home, agentGh: "/usr/local/bin/agent-gh", env, print: () => {} })).toBe(0);
-  expect(git(["config", "--global", "--get-all", "credential.https://github.com.helper"]).stdout.toString().trim()).toBe("!/opt/homebrew/bin/gh auth git-credential");
+  expect(git(["config", "--global", "--get-all", "credential.https://github.com.helper"]).stdout.toString().replace(/\n$/, "").split("\n")).toEqual([
+    "",
+    "!/opt/homebrew/bin/gh auth git-credential",
+  ]);
   expect(git(["config", "--global", "--get", "credential.https://github.com.useHttpPath"]).stdout.toString().trim()).toBe("true");
   expect(readFileSync(join(home, ".zshrc"), "utf8")).toBe('export KEEP=1\n\nexport PATH="$HOME/.local/bin:$PATH"\n');
 });

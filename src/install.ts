@@ -145,8 +145,6 @@ const cleanupV1 = (deps: Deps): string[] => {
     if (kept.length === 0) {
       run(["git", "config", "--global", "--unset-all", "credential.https://github.com.helper"], deps.env);
       run(["git", "config", "--global", "--unset-all", "credential.https://github.com.useHttpPath"], deps.env);
-    } else {
-      run(["git", "config", "--global", "--fixed-value", "--unset-all", "credential.https://github.com.helper", ""], deps.env);
     }
     removed.push(kept.length === 0
       ? "git credential.https://github.com (run `gh auth setup-git` if you push over HTTPS)"
