@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Installs agent-gh into ~/.local/bin and configures the global commit-msg hook
-# and harness instructions. Safe to rerun.
+# Installs agent-gh into ~/.local/bin and configures the global commit-msg hook. Safe to rerun.
 #
 #   curl -fsSL https://raw.githubusercontent.com/johnrees/agent-gh/main/install.sh | bash
 set -euo pipefail

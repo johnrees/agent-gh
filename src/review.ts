@@ -155,9 +155,11 @@ export const reviewPrompt = (input: {
   ...(input.pr ? ["", `# PR #${input.pr.number}: ${input.pr.title}`, "", input.pr.body] : []),
 ].join("\n");
 
-/** Extracts `VERDICT: approve` or `VERDICT: changes_requested` from reviewer Markdown output. */
-export const parseVerdict = (text: string): "approve" | "changes_requested" =>
-  /^\s*VERDICT:\s*approve\b/im.test(text) ? "approve" : "changes_requested";
+/** Extracts `VERDICT: approve` or `VERDICT: changes_requested` from the first non-blank line (fail-closed). */
+export const parseVerdict = (text: string): "approve" | "changes_requested" => {
+  const first = text.split(/\r?\n/).find((line) => line.trim() !== "") ?? "";
+  return /^\s*VERDICT:\s*approve\s*$/i.test(first) ? "approve" : "changes_requested";
+};
 
 export type ReviewIo = {
   readonly env: Env;
@@ -227,7 +229,9 @@ export const inClone = async <T>(
     }
     if (originUrl) await io.git(["-C", dir, "remote", "set-url", "origin", originUrl]);
     if (base?.ref && (await io.git(["check-ref-format", "--branch", base.ref])) !== undefined) {
-      await io.git(["-C", dir, "update-ref", `refs/remotes/origin/${base.ref}`, base.sha]);
+      if ((await io.git(["-C", dir, "update-ref", `refs/remotes/origin/${base.ref}`, base.sha])) === undefined) {
+        throw new Error(`could not set origin/${base.ref} in scratch clone`);
+      }
     }
     return await use(dir);
   } finally {

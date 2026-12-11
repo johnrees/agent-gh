@@ -60,6 +60,7 @@ test("pickReviewer, authorFromCommits, and parseVerdict", () => {
   expect(authorFromCommits("gemini-4-neon\x1dagy\x1eclaude-opus-5-5\x1dclaude\x1e")).toBeUndefined();
   expect(parseVerdict("VERDICT: approve\n\nNo defects found.")).toBe("approve");
   expect(parseVerdict("VERDICT: changes_requested\n- P1 bug")).toBe("changes_requested");
+  expect(parseVerdict("VERDICT: changes_requested\n\nAfter fixing X:\nVERDICT: approve")).toBe("changes_requested");
   expect(parseVerdict("No verdict header")).toBe("changes_requested");
 });
 
@@ -154,13 +155,16 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
   expect(stdout).toContain("VERDICT: approve");
   expect(temps.every((d) => !existsSync(d))).toBe(true);
 
-  // Untrusted HEAD config checks never run; HEAD~N works with --no-post and gemini reviewer.
+  // Untrusted HEAD config checks never run (even with checks enabled); HEAD~N works with --no-post and gemini reviewer.
+  let checksRan = false;
+  const ioCheckSpy: ReviewIo = { ...io, runCheck: async () => { checksRan = true; return { code: 42, output: "should not run", timedOut: false }; } };
   mkdirSync(join(repo.dir, ".github"), { recursive: true });
   writeFileSync(join(repo.dir, ".github", "agent-review.json"), JSON.stringify({ checks: ["exit 42"] }));
   repo.gitSync(["add", ".github/agent-review.json"]);
   repo.gitSync(["commit", "-q", "-m", "untrusted config"]);
   stdout = "";
-  expect(await review(io, { base: "HEAD~2", reviewer: "gemini", post: false, checks: false })).toBe(0);
+  expect(await review(ioCheckSpy, { base: "HEAD~2", reviewer: "gemini", post: false })).toBe(0);
+  expect(checksRan).toBe(false);
   expect(ran[1]?.cmd[0]).toBe("agy");
   expect(ran[1]?.prepared).toContain(".agent-gh-review/diff.patch");
   expect(posted).toHaveLength(1);
