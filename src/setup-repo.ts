@@ -145,8 +145,9 @@ const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) 
   }
   const actors = [...(cur.bypass_actors ?? [])];
   for (const a of actors) {
-    if (a.actor_type === "RepositoryRole" && a.actor_id !== 5) {
-      throw new Error(`ruleset "${spec.name}" grants bypass to non-admin RepositoryRole ${a.actor_id}; remove it before running setup-repo`);
+    const isAdmin = (a.actor_type === "RepositoryRole" && a.actor_id === 5) || a.actor_type === "OrganizationAdmin";
+    if (!isAdmin) {
+      throw new Error(`ruleset "${spec.name}" grants bypass to ${a.actor_type ?? "unknown"}:${a.actor_id ?? "?"}; only Repository Admin bypass is allowed`);
     }
   }
   if (!actors.some((a) => a.actor_type === "RepositoryRole" && a.actor_id === 5)) {
@@ -154,13 +155,15 @@ const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) 
   }
   const wantIncludes = spec.conditions.ref_name.include;
   const curRef = cur.conditions?.ref_name;
+  if ((curRef?.exclude?.length ?? 0) > 0) {
+    throw new Error(`ruleset "${spec.name}" has ref exclusions (${curRef!.exclude!.join(", ")}); remove them before running setup-repo`);
+  }
   const include = [...new Set([...(curRef?.include ?? []), ...wantIncludes])];
-  const exclude = (curRef?.exclude ?? []).filter((e) => !(wantIncludes as readonly string[]).includes(e));
   return {
     name: spec.name,
     target: spec.target,
     enforcement: spec.enforcement,
-    conditions: { ...cur.conditions, ref_name: { include, exclude } },
+    conditions: { ...cur.conditions, ref_name: { include, exclude: [] } },
     bypass_actors: actors,
     rules: merged,
   };

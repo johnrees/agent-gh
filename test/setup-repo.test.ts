@@ -90,7 +90,7 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
             name: "agent-gh: default branch",
             target: "branch",
             enforcement: "active",
-            conditions: { ref_name: { include: ["refs/heads/release/*"], exclude: ["~DEFAULT_BRANCH"] } },
+            conditions: { ref_name: { include: ["refs/heads/release/*"], exclude: [] } },
             rules: [
               { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }, { context: "agent-review" }] } },
               { type: "pull_request", parameters: { required_approving_review_count: 2, require_code_owner_review: true, require_last_push_approval: true, dismiss_stale_reviews_on_push: false, required_review_thread_resolution: false } },
@@ -209,10 +209,23 @@ test("setupRepo rejects empty args, non-admin callers, duplicate rulesets, admin
     }),
     "api repos/johnrees/widget/rulesets/9": () => ({
       code: 0,
-      stdout: JSON.stringify({ id: 9, name: "agent-gh: default branch", target: "branch", bypass_actors: [{ actor_id: 4, actor_type: "RepositoryRole", bypass_mode: "always" }] }),
+      stdout: JSON.stringify({ id: 9, name: "agent-gh: default branch", target: "branch", bypass_actors: [{ actor_id: 42, actor_type: "Team", bypass_mode: "always" }] }),
       stderr: "",
     }),
-  }), { repo: "johnrees/widget", bot: "johnreesbot" })).rejects.toThrow("non-admin RepositoryRole 4");
+  }), { repo: "johnrees/widget", bot: "johnreesbot" })).rejects.toThrow("Team:42");
+
+  await expect(setupRepo(baseIo({
+    "api --paginate --slurp repos/johnrees/widget/rulesets?includes_parents=false": () => ({
+      code: 0,
+      stdout: JSON.stringify([[{ id: 9, name: "agent-gh: default branch", target: "branch" }]]),
+      stderr: "",
+    }),
+    "api repos/johnrees/widget/rulesets/9": () => ({
+      code: 0,
+      stdout: JSON.stringify({ id: 9, name: "agent-gh: default branch", target: "branch", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: ["refs/heads/main"] } } }),
+      stderr: "",
+    }),
+  }), { repo: "johnrees/widget", bot: "johnreesbot" })).rejects.toThrow("ref exclusions");
 
   await expect(setupRepo(baseIo({
     "api repos/johnrees/widget/collaborators/johnreesbot/permission": () => ({ code: 0, stdout: JSON.stringify({ permission: "admin", role_name: "admin" }), stderr: "" }),
