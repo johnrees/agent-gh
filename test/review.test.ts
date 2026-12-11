@@ -14,6 +14,7 @@ import {
   review,
   REVIEW_SCHEMA,
   type ReviewIo,
+  spawnCheck,
   sweep,
   sweepCommand,
 } from "../src/review.ts";
@@ -61,11 +62,14 @@ test("parseReviewConfig supports minimal config, legacy v1 keys, and refuses inv
   expect(() => parseReviewConfig(JSON.stringify({ effort: "huge" }))).toThrow("effort must be one of");
 });
 
-test("pickReviewer selects another family than the author, or honors explicit --reviewer", () => {
+test("pickReviewer selects first installed other family, honors --reviewer and --model", () => {
   expect(pickReviewer(DEFAULT_CONFIG, "claude")).toEqual({ family: "codex", model: "gpt-6.2-sol" });
   expect(pickReviewer(DEFAULT_CONFIG, "codex")).toEqual({ family: "claude", model: "claude-opus-5-5" });
   expect(pickReviewer(DEFAULT_CONFIG, "gemini")).toEqual({ family: "codex", model: "gpt-6.2-sol" });
   expect(pickReviewer(DEFAULT_CONFIG, "claude", "gemini")).toEqual({ family: "gemini", model: "gemini-4-neon" });
+  expect(pickReviewer(DEFAULT_CONFIG, "claude", "codex", () => true, "gpt-6.2-sol")).toEqual({ family: "codex", model: "gpt-6.2-sol" });
+  // Skips uninstalled codex and picks installed claude.
+  expect(pickReviewer(DEFAULT_CONFIG, undefined, undefined, (f) => f === "claude")).toEqual({ family: "claude", model: "claude-opus-5-5" });
   expect(() => pickReviewer(DEFAULT_CONFIG, "claude", "mistral")).toThrow("unknown reviewer mistral");
 });
 
@@ -165,12 +169,14 @@ test("review runs checks in a clean clone, invokes cross-family reviewer, posts 
     findings: [{ priority: "P3", kind: "standards", file: "a.txt", line: 2, summary: "Nit", scenario: "Minor." }],
   };
 
+  const tempDirs: string[] = [];
   const io: ReviewIo = {
     env: { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1" },
     git: repo.git,
+    available: () => true,
     gh: async (args, stdin) => {
       if (args[0] === "pr" && args[1] === "view") {
-        return { code: 0, stdout: JSON.stringify({ number: 5, title: "Add two", body: "Closes #1", baseRefName: "main", headRefOid: head, closingIssuesReferences: [{ number: 1 }] }), stderr: "" };
+        return { code: 0, stdout: JSON.stringify({ number: 5, title: "Add two", body: "Closes #1", state: "OPEN", url: "https://github.com/johnrees/widget/pull/5", baseRefName: "main", headRefOid: head, closingIssuesReferences: [{ number: 1, url: "https://github.com/johnrees/widget/issues/1" }] }), stderr: "" };
       }
       if (args[0] === "issue" && args[1] === "view") {
         return { code: 0, stdout: JSON.stringify({ number: 1, title: "Need two", body: "Please add two." }), stderr: "" };
@@ -194,12 +200,16 @@ test("review runs checks in a clean clone, invokes cross-family reviewer, posts 
       return { code: 0, stdout: "", stderr: "" };
     },
     readFile: (p) => readFileSync(p, "utf8"),
-    tempDir: () => mkdtempSync(join(tmpdir(), "agent-gh-t-")),
+    tempDir: () => {
+      const d = mkdtempSync(join(tmpdir(), "agent-gh-t-"));
+      tempDirs.push(d);
+      return d;
+    },
     print: () => {},
     out: (t) => { stdout += t; },
   };
 
-  // Default review of Claude's work picks Codex and posts inline comment on line 2.
+  // Default review of Claude's work picks Codex, posts inline comment on line 2, and cleans up all temp dirs.
   expect(await review(io, { base: "main" })).toBe(0);
   expect(ranCommands[0]?.cmd[0]).toBe("codex");
   expect(JSON.parse(stdout)).toEqual(answer);
@@ -207,11 +217,30 @@ test("review runs checks in a clean clone, invokes cross-family reviewer, posts 
   const posted = JSON.parse(postedPayloads[0] as string) as { comments: { path: string; line: number }[] };
   expect(posted.comments).toHaveLength(1);
   expect(posted.comments[0]).toMatchObject({ path: "a.txt", line: 2 });
+  expect(tempDirs.every((d) => !existsSync(d))).toBe(true);
 
-  // Gemini sweep prints plain text cleanly.
+  // Revision expressions like HEAD~1 work cleanly with --no-post, and untrusted HEAD config checks never run.
+  mkdirSync(join(repo.dir, ".github"), { recursive: true });
+  writeFileSync(join(repo.dir, ".github", "agent-review.json"), JSON.stringify({ checks: ["exit 42"] }));
+  repo.gitSync(["add", ".github/agent-review.json"]);
+  repo.gitSync(["commit", "-q", "-m", "branch adds untrusted checks"]);
+  stdout = "";
+  expect(await review(io, { base: "HEAD~2", post: false })).toBe(0);
+  expect(postedPayloads).toHaveLength(1);
+
+  // Gemini sweep prints plain text cleanly and removes its temp dirs.
   stdout = "";
   expect(await sweep(io, { base: "main", reviewer: "gemini" })).toBe(0);
-  expect(ranCommands[1]?.cmd[0]).toBe("agy");
-  expect(ranCommands[1]?.prepared).toContain("git diff agent-gh-sweep-base...HEAD");
+  expect(ranCommands.at(-1)?.cmd[0]).toBe("agy");
+  expect(ranCommands.at(-1)?.prepared).toContain("git diff agent-gh-sweep-base...HEAD");
   expect(stdout).toBe("No defects found.\n");
+  expect(tempDirs.every((d) => !existsSync(d))).toBe(true);
+});
+
+test("spawnCheck finishes immediately when a check exits 0 leaving a background child holding stdout open", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agent-gh-chk-"));
+  const res = await spawnCheck("(sleep 30 &) && echo done", dir, {}, 5000);
+  expect(res.code).toBe(0);
+  expect(res.timedOut).toBe(false);
+  expect(res.output).toContain("done");
 });

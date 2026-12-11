@@ -56,39 +56,42 @@ const hostOf = (raw: string | undefined): string | undefined => {
   }
 };
 
-/** Detects the running agent harness from environment variables, or undefined in a person's shell. */
+/** Detects the running agent harness from environment variables; returns undefined in a person's shell or when multiple harnesses collide. */
 export const detectHarness = (env: Env): string | undefined => {
-  if (env.CLAUDECODE === "1" && set(env.CLAUDE_CODE_CHILD_SESSION)) return "claude";
-  if (set(env.CODEX_THREAD_ID) || set(env.CODEX_SESSION_ID)) return "codex";
-  if (set(env.PI_SESSION_ID)) return "pi";
-  if (env.OPENCODE_TERMINAL === "1") return "opencode";
-  if (env.ANTIGRAVITY_AGENT === "1" && set(env.ANTIGRAVITY_CONVERSATION_ID)) return "agy";
+  const matched: string[] = [];
+  if (env.CLAUDECODE === "1" && set(env.CLAUDE_CODE_CHILD_SESSION)) matched.push("claude");
+  if (set(env.CODEX_THREAD_ID) || set(env.CODEX_SESSION_ID)) matched.push("codex");
+  if (set(env.PI_SESSION_ID)) matched.push("pi");
+  if (env.OPENCODE_TERMINAL === "1") matched.push("opencode");
+  if (env.ANTIGRAVITY_AGENT === "1" && set(env.ANTIGRAVITY_CONVERSATION_ID)) matched.push("agy");
+  if (matched.length > 1) return undefined;
+  if (matched.length === 1) return matched[0];
   if (set(env.AGENT_GH_HARNESS) && WORD.test(env.AGENT_GH_HARNESS.trim())) return env.AGENT_GH_HARNESS.trim();
   return undefined;
 };
 
-/** Session id from `AGENT_GH_SESSION` or the harness's own variable. */
-export const sessionId = (env: Env): string | undefined => {
-  const candidates: (string | undefined)[] = [
-    env.AGENT_GH_SESSION,
-    env.CLAUDE_CODE_SESSION_ID,
-    env.CODEX_THREAD_ID,
-    env.CODEX_SESSION_ID,
-    env.PI_SESSION_ID,
-    env.ANTIGRAVITY_AGENT === "1" ? env.ANTIGRAVITY_CONVERSATION_ID : undefined,
-  ];
-  for (const raw of candidates) {
-    const value = raw?.trim();
-    if (value !== undefined && WORD.test(value)) return value;
-  }
-  return undefined;
+/** Session id from `AGENT_GH_SESSION` or the detected harness's own variable. */
+export const sessionId = (env: Env, harness?: string): string | undefined => {
+  const pick = (raw: string | undefined) => {
+    const v = raw?.trim();
+    return v !== undefined && WORD.test(v) ? v : undefined;
+  };
+  const explicit = pick(env.AGENT_GH_SESSION);
+  if (explicit !== undefined) return explicit;
+  const active = harness ?? detectHarness(env);
+  if (active === "claude") return pick(env.CLAUDE_CODE_SESSION_ID);
+  if (active === "codex") return pick(env.CODEX_THREAD_ID) ?? pick(env.CODEX_SESSION_ID);
+  if (active === "pi") return pick(env.PI_SESSION_ID);
+  if (active === "agy") return env.ANTIGRAVITY_AGENT === "1" ? pick(env.ANTIGRAVITY_CONVERSATION_ID) : undefined;
+  // Direct fallback when caller passes only a single session var (e.g. unit tests).
+  return pick(env.CLAUDE_CODE_SESSION_ID) ?? pick(env.CODEX_THREAD_ID) ?? pick(env.CODEX_SESSION_ID) ?? pick(env.PI_SESSION_ID) ?? (env.ANTIGRAVITY_AGENT === "1" ? pick(env.ANTIGRAVITY_CONVERSATION_ID) : undefined);
 };
 
 /** Best-effort identity for the current agent session, or undefined in a person's shell. */
 export const detectIdentity = (env: Env): Identity | undefined => {
   const harness = detectHarness(env);
   if (harness === undefined) return undefined;
-  const session = sessionId(env);
+  const session = sessionId(env, harness);
   let model: string | undefined;
   let family: string | undefined;
   let effort: string | undefined;
@@ -123,15 +126,29 @@ export const detectIdentity = (env: Env): Identity | undefined => {
   };
 };
 
-const HARNESS_PREFIXES = ["AGENT_GH_", "ANTIGRAVITY_", "CLAUDE_CODE_", "CODEX_", "PI_", "OPENCODE_"];
-const HARNESS_EXACT = new Set(["CLAUDECODE", "CLAUDE_EFFORT"]);
+// Strip only parent session markers (not auth/config vars like CODEX_HOME, CLAUDE_CODE_USE_BEDROCK, CLAUDE_CODE_OAUTH_TOKEN).
+const SESSION_PREFIXES = ["AGENT_GH_", "ANTIGRAVITY_"];
+const SESSION_EXACT = new Set([
+  "CLAUDECODE",
+  "CLAUDE_CODE_CHILD_SESSION",
+  "CLAUDE_CODE_SESSION_ID",
+  "CLAUDE_EFFORT",
+  "CODEX_THREAD_ID",
+  "CODEX_SESSION_ID",
+  "PI_SESSION_ID",
+  "PI_SESSION_FILE",
+  "PI_MODEL",
+  "PI_PROVIDER",
+  "PI_REASONING_LEVEL",
+  "OPENCODE_TERMINAL",
+]);
 
-/** Caller environment without harness variables, so checks and child reviewers run isolated. */
+/** Caller environment without parent session variables, preserving reviewer auth/home config (e.g. CODEX_HOME). */
 export const reviewerEnv = (env: Env): Record<string, string> => {
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    if (HARNESS_EXACT.has(name) || HARNESS_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
+    if (SESSION_EXACT.has(name) || SESSION_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
     out[name] = value;
   }
   out.MISE_QUIET = "1";

@@ -12,15 +12,18 @@ export const instructionsBlock = (): string =>
     "## GitHub & Reviews (managed by `agent-gh install`)",
     "",
     "- Run plain `gh` and `git`; do not ask for `gh auth login` or try to bypass GitHub branch/tag rulesets.",
+    "- Never push a tag or create or edit a GitHub release without asking first.",
     "- Commit with plain `git commit` (a global `commit-msg` hook adds `Agent-*` trailers automatically).",
     "- Before marking a pull request ready (or pushing final changes), run `agent-gh review` (or `agent-gh sweep` for a quick diff check) to run local checks and get a cross-model review.",
     END,
   ].join("\n");
 
-const withInstructions = (text: string, block: string): string => {
+/** Replaces a matched BEGIN..END block, appends when absent, or returns undefined if markers are corrupted (half-removed). */
+export const withInstructions = (text: string, block: string): string | undefined => {
   const start = text.indexOf(BEGIN);
   const end = text.indexOf(END);
-  if (start !== -1 && end > start) return `${text.slice(0, start)}${block}${text.slice(end + END.length)}`;
+  if (start !== -1 && end !== -1 && end > start) return `${text.slice(0, start)}${block}${text.slice(end + END.length)}`;
+  if (start !== -1 || end !== -1) return undefined;
   return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}${text === "" ? "" : "\n"}${block}\n`;
 };
 
@@ -47,15 +50,21 @@ export const instructionFiles = (home: string, env: Env = {}): string[] => {
     .map(([, file]) => file as string);
 };
 
-export const installInstructions = (home: string, env: Env = {}): string[] => {
+export const installInstructions = (home: string, env: Env = {}, warn?: (msg: string) => void): string[] => {
   const files = instructionFiles(home, env);
   const block = instructionsBlock();
+  const updated: string[] = [];
   for (const file of files) {
     const prev = existsSync(file) ? readFileSync(file, "utf8") : "";
     const next = withInstructions(prev, block);
+    if (next === undefined) {
+      warn?.(`warning: ${file} has an unmatched agent-gh marker; left untouched so user text is not deleted`);
+      continue;
+    }
     if (next !== prev) writeAtomic(file, next);
+    updated.push(file);
   }
-  return files;
+  return updated;
 };
 
 export const staleInstructions = (home: string, env: Env = {}): string[] =>
@@ -89,7 +98,24 @@ export type InstallDeps = {
 const hookCommand = (agentGh: string): string =>
   `${/\s/.test(agentGh) ? `'${agentGh.replace(/'/g, `'\\''`)}'` : agentGh} commit-msg`;
 
-/** `agent-gh install`: configures global commit-msg hook (git >= 2.53) and harness instructions. */
+const legacyCleanupNotes = (deps: InstallDeps): string[] => {
+  const notes: string[] = [];
+  const legacyShim = join(deps.home, ".local", "share", "agent-gh", "shims", "gh");
+  if (existsSync(legacyShim)) notes.push(`remove legacy v1 gh shim: rm -rf ${join(deps.home, ".local", "share", "agent-gh", "shims")}`);
+  const cred = run(["git", "config", "--global", "--get-all", "credential.https://github.com.helper"], deps.env).stdout;
+  if (cred.includes("agent-gh credential")) notes.push("remove v1 git credential helper: git config --global --unset-all credential.https://github.com.helper");
+  const claudeSettings = join(deps.home, ".claude", "settings.json");
+  if (existsSync(claudeSettings)) {
+    try {
+      if (readFileSync(claudeSettings, "utf8").includes("session-env")) {
+        notes.push(`remove legacy v1 SessionStart \`agent-gh session-env\` hook from ${claudeSettings}`);
+      }
+    } catch { /* ignore */ }
+  }
+  return notes;
+};
+
+/** `agent-gh install`: configures global commit-msg hook (git >= 2.53), removes v1 pre-push hook, and updates harness instructions. */
 export const install = (deps: InstallDeps): number => {
   const version = run(["git", "--version"], deps.env).stdout.trim();
   if (supportsConfigHooks(version)) {
@@ -101,21 +127,24 @@ export const install = (deps: InstallDeps): number => {
       return 1;
     }
     deps.print(`commit-msg hook: global hook.agent-gh.command = ${cmd}`);
+    // Migrate off v1's global pre-push hook so upgrading never breaks `git push`.
+    const oldPush = run(["git", "config", "--global", "--get", "hook.agent-gh-push.command"], deps.env).stdout.trim();
+    if (oldPush.includes("agent-gh") && oldPush.includes("pre-push")) {
+      run(["git", "config", "--global", "--remove-section", "hook.agent-gh-push"], deps.env);
+      deps.print("migrated: removed legacy v1 global hook.agent-gh-push section");
+    }
   } else {
     deps.print(`commit-msg hook: ${version || "git"} is older than 2.53; use .githooks/commit-msg in repos or upgrade git`);
   }
 
-  const files = installInstructions(deps.home, deps.env);
+  const files = installInstructions(deps.home, deps.env, deps.print);
   deps.print(files.length > 0 ? `instructions: updated ${files.join(", ")}` : "instructions: no harness directories found yet");
 
-  const legacyShim = join(deps.home, ".local", "share", "agent-gh", "shims", "gh");
-  if (existsSync(legacyShim)) {
-    deps.print(`note: legacy v1 gh shim still exists at ${legacyShim}; remove ~/.local/share/agent-gh/shims if you migrated to a bot collaborator login`);
-  }
+  for (const note of legacyCleanupNotes(deps)) deps.print(`note: ${note}`);
   return 0;
 };
 
-/** `agent-gh doctor`: checks git hook, git author, gh auth, available reviewers, and instructions. */
+/** `agent-gh doctor`: checks git hook, git author, gh auth, available reviewers, instructions, and v1 leftovers. */
 export const doctor = (deps: InstallDeps): number => {
   let ok = true;
   const line = (state: "ok  " | "FAIL" | "note", name: string, detail: string) => {
@@ -129,6 +158,10 @@ export const doctor = (deps: InstallDeps): number => {
     const cmd = run(["git", "config", "--global", "--get", "hook.agent-gh.command"], deps.env).stdout.trim();
     const good = ev === "commit-msg" && cmd.includes("commit-msg");
     line(good ? "ok  " : "FAIL", "commit hook", good ? cmd : "not set; run `agent-gh install`");
+    const oldPush = run(["git", "config", "--global", "--get", "hook.agent-gh-push.command"], deps.env).stdout.trim();
+    if (oldPush.includes("agent-gh") && oldPush.includes("pre-push")) {
+      line("FAIL", "v1 pre-push", "legacy hook.agent-gh-push still set; run `agent-gh install` to remove it");
+    }
   } else {
     line("note", "commit hook", `${version || "git"} has no config-based hooks (< 2.53)`);
   }
@@ -150,9 +183,6 @@ export const doctor = (deps: InstallDeps): number => {
     line(stale.length === 0 ? "ok  " : "FAIL", "instructions", stale.length === 0 ? files.join(", ") : `stale in ${stale.join(", ")}; run \`agent-gh install\``);
   }
 
-  const legacyShim = join(deps.home, ".local", "share", "agent-gh", "shims", "gh");
-  if (existsSync(legacyShim)) {
-    line("note", "legacy shim", `${legacyShim} exists from v1`);
-  }
+  for (const note of legacyCleanupNotes(deps)) line("note", "v1 cleanup", note);
   return ok ? 0 : 1;
 };

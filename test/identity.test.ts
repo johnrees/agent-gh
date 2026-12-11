@@ -16,6 +16,8 @@ test("harnesses are detected from their tool env vars, and IDE terminals alone s
   expect(detectHarness({ OPENCODE_TERMINAL: "1" })).toBe("opencode");
   expect(detectHarness(AGY)).toBe("agy");
   expect(detectHarness({ AGENT_GH_HARNESS: "agy" })).toBe("agy");
+  // Nested harnesses return undefined rather than mis-attributing to the outer one.
+  expect(detectHarness({ ...CLAUDE, CODEX_THREAD_ID: "t-1" })).toBeUndefined();
 });
 
 test("model ids, vendors, providers, and hosts map cleanly to families", () => {
@@ -56,12 +58,16 @@ test("detectIdentity resolves harness, family, model, effort, and session", () =
   expect(detectIdentity(AGY)).toEqual({ harness: "agy", session: "646cbdc7-b361" });
 });
 
-test("reviewerEnv strips all caller harness and ANTIGRAVITY_* variables", () => {
+test("reviewerEnv strips parent session vars while preserving reviewer auth/home config", () => {
   const env = reviewerEnv({
     PATH: "/bin",
     HOME: "/h",
+    CODEX_HOME: "/custom/codex",
+    CLAUDE_CODE_USE_BEDROCK: "1",
+    CLAUDE_CODE_OAUTH_TOKEN: "tok",
     CLAUDECODE: "1",
     CLAUDE_CODE_CHILD_SESSION: "1",
+    CLAUDE_CODE_SESSION_ID: "s",
     CODEX_THREAD_ID: "t",
     PI_SESSION_ID: "p",
     OPENCODE_TERMINAL: "1",
@@ -70,5 +76,12 @@ test("reviewerEnv strips all caller harness and ANTIGRAVITY_* variables", () => 
     ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9",
     AGENT_GH_MODEL: "gemini-4-neon",
   });
-  expect(env).toEqual({ PATH: "/bin", HOME: "/h", MISE_QUIET: "1" });
+  expect(env).toEqual({
+    PATH: "/bin",
+    HOME: "/h",
+    CODEX_HOME: "/custom/codex",
+    CLAUDE_CODE_USE_BEDROCK: "1",
+    CLAUDE_CODE_OAUTH_TOKEN: "tok",
+    MISE_QUIET: "1",
+  });
 });

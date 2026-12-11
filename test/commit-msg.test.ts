@@ -61,3 +61,25 @@ test("commitMsg adds Agent-* trailers and replaces stale ones on amend while kee
   expect(second).not.toContain("Agent-Effort");
   expect(second).not.toContain("claude-opus-5-5");
 });
+
+test("commitMsg preserves subject lines like Agent-Model:, -m '#123' messages, and --- horizontal rules", () => {
+  const env = { CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", ANTHROPIC_MODEL: "claude-opus-5-5" };
+
+  // Subject line starting with Agent-Model: must never be stripped as a stale trailer.
+  const subj = tempMsg("Agent-Model: fix attribution parsing\n");
+  expect(commitMsg(subj.file, env, subj.dir)).toBe(0);
+  const subjOut = readFileSync(subj.file, "utf8");
+  expect(subjOut).toStartWith("Agent-Model: fix attribution parsing\n");
+  expect(subjOut).toContain("Agent-Harness: claude");
+
+  // `git commit -m '#123 fix'` sets GIT_EDITOR=: so `#123` is real message text, not a comment.
+  const hash = tempMsg("#123 fix\n");
+  expect(commitMsg(hash.file, { ...env, GIT_EDITOR: ":" }, hash.dir)).toBe(0);
+  expect(readFileSync(hash.file, "utf8")).toContain("Agent-Harness: claude");
+
+  // Horizontal rule `---` in body must not act as patch divider (--no-divider).
+  const hr = tempMsg("Title\n\nSection 1\n---\nSection 2\n");
+  expect(commitMsg(hr.file, env, hr.dir)).toBe(0);
+  const hrOut = readFileSync(hr.file, "utf8");
+  expect(hrOut.indexOf("Agent-Harness: claude")).toBeGreaterThan(hrOut.indexOf("Section 2"));
+});

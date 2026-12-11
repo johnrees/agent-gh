@@ -10,16 +10,22 @@ GitHub itself handles repository access control via a **bot collaborator account
 ## Machine Setup
 
 1. Create a GitHub machine account (explicitly allowed by GitHub's ToS for automation) with a classic PAT carrying only the `repo` scope (no `workflow` scope).
-2. Log `gh` in as that bot on agent machines (or configure per-harness `GH_CONFIG_DIR` on a shared laptop):
+2. Log `gh` in as that bot on agent machines (or configure per-harness `GH_CONFIG_DIR` on a shared laptop) and route `git` pushes through that bot login over HTTPS so pushes never authenticate via your personal SSH key:
    ```sh
-   gh auth login
+   gh auth login --git-protocol https
+   gh auth setup-git
    ```
-   Keep `git config --global user.name` and `user.email` as your own identity so commits still credit your contribution graph while pushes and PRs come from the bot.
+   On a shared machine where your own SSH keys exist, also ensure agent sessions push over HTTPS using the bot's `gh` credential helper rather than SSH (`git ls-remote` / a test branch push should authenticate as the bot, not your admin account). Keep `git config --global user.name` and `user.email` as your own identity so commits still credit your contribution graph while pushes and PRs come from the bot.
 3. Install `agent-gh`:
    ```sh
    curl -fsSL https://raw.githubusercontent.com/johnrees/agent-gh/main/install.sh | bash
    ```
    Or locally from a checkout: `bun run install-local && agent-gh install && agent-gh doctor`.
+
+### Upgrading from v1
+
+- Run `agent-gh install` (automatically removes the retired v1 global `hook.agent-gh-push` hook) and follow any `v1 cleanup` lines printed by `agent-gh doctor` (removing `~/.local/share/agent-gh/shims`, v1 `credential.https://github.com.helper`, and Claude's old `session-env` hook).
+- In repositories that used v1's Actions workflows, remove retired `agent-review`, `agent-threads`, and `agent-hold` required status checks from branch rulesets before retiring the old workflow files.
 
 ## New Repo Setup
 

@@ -6,9 +6,9 @@ import { defaultReviewIo, EFFORTS, type Effort, review, sweep } from "./review.t
 import { VERSION } from "./version.ts";
 
 const USAGE = `usage:
-  agent-gh review [--pr N] [--issue N] [--base REF] [--reviewer F] [--effort E] [--no-post]
+  agent-gh review [--pr N] [--issue N] [--base REF] [--reviewer F] [--model M] [--effort E] [--no-post]
       Run local checks and a read-only cross-model review in clean clones; posts to PR if open.
-  agent-gh sweep [--base REF] [--reviewer F] [--effort E]
+  agent-gh sweep [--base REF] [--reviewer F] [--model M] [--effort E]
       Quick read-only bug sweep since base; prints plain text, posts nothing.
   agent-gh commit-msg <file>
       Git commit-msg hook: adds Agent-* trailers in agent sessions (no-op for people).
@@ -69,6 +69,11 @@ const main = async (argv: readonly string[]): Promise<number> => {
     }
     return commitMsg(file, process.env);
   }
+  // Do not block pushes on machines that still have v1's global pre-push hook before running `agent-gh install`.
+  if (cmd === "guard" && rest[0] === "pre-push") {
+    console.error("agent-gh: pre-push guard was retired in v2 (use GitHub rulesets); run `agent-gh install` to remove the old hook");
+    return 0;
+  }
   if (cmd === "install") {
     if (rest.length > 0) { console.error(USAGE); return 1; }
     return install({ home: homedir(), agentGh: process.execPath.endsWith("bun") ? "agent-gh" : process.execPath, env: process.env, print: console.error });
@@ -81,7 +86,7 @@ const main = async (argv: readonly string[]): Promise<number> => {
     // Allow legacy `agent-gh review full ...` and `agent-gh review sweep ...` spellings too.
     const args = rest[0] === "full" ? rest.slice(1) : rest;
     if (rest[0] === "sweep") return main(["sweep", ...rest.slice(1)]);
-    const parsed = parseFlags(args, ["--pr", "--issue", "--base", "--reviewer", "--effort"], ["--no-post"]);
+    const parsed = parseFlags(args, ["--pr", "--issue", "--base", "--reviewer", "--model", "--effort"], ["--no-post"]);
     if (!parsed) { console.error(USAGE); return 1; }
     const pr = parseIntFlag(parsed.values["--pr"]);
     const issue = parseIntFlag(parsed.values["--issue"]);
@@ -91,17 +96,19 @@ const main = async (argv: readonly string[]): Promise<number> => {
       ...(issue !== undefined ? { issue } : {}),
       ...(parsed.values["--base"] ? { base: parsed.values["--base"] } : {}),
       ...(parsed.values["--reviewer"] ? { reviewer: parsed.values["--reviewer"] } : {}),
+      ...(parsed.values["--model"] ? { model: parsed.values["--model"] } : {}),
       ...(effort ? { effort } : {}),
       ...(parsed.flags.has("--no-post") ? { post: false } : {}),
     });
   }
   if (cmd === "sweep") {
-    const parsed = parseFlags(rest, ["--base", "--reviewer", "--effort"]);
+    const parsed = parseFlags(rest, ["--base", "--reviewer", "--model", "--effort"]);
     if (!parsed) { console.error(USAGE); return 1; }
     const effort = parseEffort(parsed.values["--effort"]);
     return sweep(defaultReviewIo(process.env), {
       ...(parsed.values["--base"] ? { base: parsed.values["--base"] } : {}),
       ...(parsed.values["--reviewer"] ? { reviewer: parsed.values["--reviewer"] } : {}),
+      ...(parsed.values["--model"] ? { model: parsed.values["--model"] } : {}),
       ...(effort ? { effort } : {}),
     });
   }

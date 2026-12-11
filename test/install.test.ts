@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { doctor, install, installInstructions, instructionsBlock, staleInstructions, supportsConfigHooks } from "../src/install.ts";
+import { doctor, install, installInstructions, instructionsBlock, staleInstructions, supportsConfigHooks, withInstructions } from "../src/install.ts";
 
 test("supportsConfigHooks matches git >= 2.53", () => {
   expect(supportsConfigHooks("git version 2.52.9")).toBe(false);
@@ -29,18 +29,26 @@ test("installInstructions writes managed block only for installed harnesses, inc
   // Idempotent on rerun.
   installInstructions(home);
   expect(readFileSync(join(home, ".gemini", "AGENTS.md"), "utf8")).toBe(`${instructionsBlock()}\n`);
+
+  // Half-removed marker must never delete user content.
+  expect(withInstructions("<!-- >>> agent-gh >>> -->\nmy notes\n", instructionsBlock())).toBeUndefined();
 });
 
-test("install configures global git hook and doctor reports ok on an isolated HOME", () => {
+test("install configures global git hook, removes legacy v1 pre-push hook, and doctor reports ok", () => {
   const home = mkdtempSync(join(tmpdir(), "agent-gh-inst-"));
   mkdirSync(join(home, ".claude"));
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
   Bun.spawnSync(["git", "config", "--global", "user.name", "Test User"], { env });
   Bun.spawnSync(["git", "config", "--global", "user.email", "test@example.com"], { env });
+  Bun.spawnSync(["git", "config", "--global", "hook.agent-gh-push.event", "pre-push"], { env });
+  Bun.spawnSync(["git", "config", "--global", "hook.agent-gh-push.command", "agent-gh guard pre-push"], { env });
 
   const installLogs: string[] = [];
   expect(install({ home, agentGh: "/usr/local/bin/agent-gh", env, print: (l) => installLogs.push(l) })).toBe(0);
   expect(installLogs.join("\n")).toContain("instructions: updated");
+  expect(installLogs.join("\n")).toContain("removed legacy v1 global hook.agent-gh-push");
+  const after = Bun.spawnSync(["git", "config", "--global", "--get", "hook.agent-gh-push.command"], { env });
+  expect(after.exitCode).not.toBe(0);
 
   const docLogs: string[] = [];
   doctor({ home, agentGh: "/usr/local/bin/agent-gh", env, print: (l) => docLogs.push(l) });

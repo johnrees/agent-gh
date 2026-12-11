@@ -11,6 +11,8 @@ export const REVIEWER_FAMILIES = ["codex", "claude", "gemini"] as const;
 export type ReviewerFamily = (typeof REVIEWER_FAMILIES)[number];
 export type Reviewer = { readonly family: ReviewerFamily; readonly model: string };
 
+export const REVIEWER_BINS: Readonly<Record<ReviewerFamily, string>> = { codex: "codex", claude: "claude", gemini: "agy" };
+
 export type Priority = "P0" | "P1" | "P2" | "P3";
 export const PRIORITIES: readonly Priority[] = ["P0", "P1", "P2", "P3"];
 
@@ -136,18 +138,28 @@ export const parseReviewConfig = (raw: string): ReviewConfig => {
   };
 };
 
-/** Picks `--reviewer` if given, else the first configured reviewer from another family than `author`. */
-export const pickReviewer = (config: ReviewConfig, author: string | undefined, explicit?: string): Reviewer => {
+/** Picks `--reviewer` if given, else the first installed configured reviewer from another family than `author`. */
+export const pickReviewer = (
+  config: ReviewConfig,
+  author: string | undefined,
+  explicit?: string,
+  available: (family: ReviewerFamily) => boolean = () => true,
+  modelOverride?: string,
+): Reviewer => {
+  const applyModel = (r: Reviewer): Reviewer => (modelOverride ? { ...r, model: modelOverride } : r);
   if (explicit !== undefined) {
-    const match = config.reviewers.find((r) => r.family === explicit);
-    if (match !== undefined) return match;
-    const fallback = DEFAULT_CONFIG.reviewers.find((r) => r.family === explicit);
-    if (fallback !== undefined) return fallback;
-    throw new Error(`unknown reviewer ${explicit}; use ${REVIEWER_FAMILIES.join(", ")}`);
+    const match = config.reviewers.find((r) => r.family === explicit) ?? DEFAULT_CONFIG.reviewers.find((r) => r.family === explicit);
+    if (match === undefined) throw new Error(`unknown reviewer ${explicit}; use ${REVIEWER_FAMILIES.join(", ")}`);
+    if (!available(match.family)) throw new Error(`reviewer ${match.family} requires \`${REVIEWER_BINS[match.family]}\` on PATH`);
+    return applyModel(match);
   }
-  const other = config.reviewers.find((r) => r.family !== author);
-  if (other === undefined) throw new Error(`no configured reviewer differs from ${author}; pass --reviewer <family> or add another reviewer`);
-  return other;
+  const candidates = config.reviewers.filter((r) => r.family !== author);
+  if (candidates.length === 0) throw new Error(`no configured reviewer differs from ${author}; pass --reviewer <family> or add another reviewer`);
+  const installed = candidates.find((r) => available(r.family));
+  if (installed === undefined) {
+    throw new Error(`none of the configured cross-family reviewers (${candidates.map((r) => `${r.family}:${REVIEWER_BINS[r.family]}`).join(", ")}) are on PATH`);
+  }
+  return applyModel(installed);
 };
 
 /** Infers the author family from commit `Agent-Model`/`Agent-Harness`/`Co-authored-by` trailers when unanimous. */
@@ -334,6 +346,7 @@ export type ReviewIo = {
   readonly env: Env;
   readonly git: (args: readonly string[]) => Promise<string | undefined>;
   readonly gh: (args: readonly string[], stdin?: string) => Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }>;
+  readonly available: (family: ReviewerFamily) => boolean;
   readonly runCheck: (command: string, cwd: string, timeoutMs: number, extra: Readonly<Record<string, string>>) => Promise<{ readonly code: number; readonly output: string; readonly timedOut: boolean }>;
   readonly runReviewer: (command: readonly string[], stdin: string, cwd: string) => Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }>;
   readonly readFile: (path: string) => string;
@@ -378,22 +391,34 @@ export const geminiWorkspace = async (io: Pick<ReviewIo, "git">, cwd: string, pr
   writeFileSync(join(dir, "prompt.md"), `${[...preamble, prompt].join("\n")}\n`, { flag: "wx" });
 };
 
-/** Runs `use` inside a fresh throwaway `git clone --shared` of `sha`, removed afterwards. */
-export const inClone = async <T>(io: Pick<ReviewIo, "git" | "tempDir">, sha: string, use: (dir: string) => Promise<T>, base?: { readonly ref: string; readonly sha: string }): Promise<T> => {
+/** Runs `use` inside a fresh throwaway `git clone --shared` of `sha`, removing the entire temp directory afterwards. */
+export const inClone = async <T>(
+  io: Pick<ReviewIo, "git" | "tempDir">,
+  sha: string,
+  use: (dir: string) => Promise<T>,
+  base?: { readonly ref?: string; readonly sha: string; readonly remoteUrl?: string },
+): Promise<T> => {
   const common = await io.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const dir = join(io.tempDir(), "checkout");
+  const originUrl = base?.remoteUrl ?? (await io.git(["remote", "get-url", "origin"]));
+  const root = io.tempDir();
+  const dir = join(root, "checkout");
   try {
     if (
       common === undefined ||
       (await io.git(["clone", "-q", "--shared", "--no-checkout", common, dir])) === undefined ||
-      (await io.git(["-C", dir, "checkout", "-q", "--detach", sha])) === undefined ||
-      (base !== undefined && (await io.git(["-C", dir, "update-ref", `refs/remotes/origin/${base.ref}`, base.sha])) === undefined)
+      (await io.git(["-C", dir, "checkout", "-q", "--detach", sha])) === undefined
     ) {
       throw new Error(`could not clone ${sha.slice(0, 8)} for the review`);
     }
+    if (originUrl) await io.git(["-C", dir, "remote", "set-url", "origin", originUrl]);
+    if (base?.ref && (await io.git(["check-ref-format", "--branch", base.ref])) !== undefined) {
+      if ((await io.git(["-C", dir, "update-ref", `refs/remotes/origin/${base.ref}`, base.sha])) === undefined) {
+        throw new Error(`could not record origin/${base.ref} in scratch clone`);
+      }
+    }
     return await use(dir);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(root, { recursive: true, force: true });
   }
 };
 
@@ -405,8 +430,12 @@ export const spawnCheck = async (command: string, cwd: string, env: Env, timeout
   const onSig = (sig: NodeJS.Signals) => { stop(); process.exit(sig === "SIGINT" ? 130 : 143); };
   process.once("SIGINT", onSig);
   process.once("SIGTERM", onSig);
+  const outputPromise = new Response(child.stdout).text();
   try {
-    const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    // Wait for the check process itself first, then kill any stray background children holding stdout open.
+    const code = await child.exited;
+    stop();
+    const output = await outputPromise;
     return { code, output, timedOut };
   } finally {
     clearTimeout(timer);
@@ -438,15 +467,24 @@ export const runChecks = async (io: Pick<ReviewIo, "runCheck" | "print">, config
 export const defaultReviewIo = (env: Env = process.env): ReviewIo => ({
   env,
   git: async (args) => {
-    const child = Bun.spawn(["git", ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-    const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
-    return code === 0 ? out.trim() : undefined;
+    try {
+      const child = Bun.spawn(["git", ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      const [code, out] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+      return code === 0 ? out.trim() : undefined;
+    } catch {
+      return undefined;
+    }
   },
   gh: async (args, stdin) => {
-    const child = Bun.spawn(["gh", ...args], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    return { code, stdout, stderr };
+    try {
+      const child = Bun.spawn(["gh", ...args], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
+      const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      return { code, stdout, stderr };
+    } catch {
+      return { code: 127, stdout: "", stderr: "gh not found on PATH" };
+    }
   },
+  available: (family) => Bun.which(REVIEWER_BINS[family]) !== null,
   runCheck: (cmd, cwd, timeoutMs, extra) => spawnCheck(cmd, cwd, env, timeoutMs, extra),
   runReviewer: async (cmd, stdin, cwd) => {
     const res = await spawnReviewer(cmd, stdin, cwd, env);
@@ -463,11 +501,10 @@ export const defaultReviewIo = (env: Env = process.env): ReviewIo => ({
   out: (text) => process.stdout.write(text),
 });
 
-const loadConfig = async (io: Pick<ReviewIo, "git">, ref?: string): Promise<ReviewConfig> => {
-  const text = ref ? await io.git(["show", `${ref}:${CONFIG_PATH}`]) : undefined;
-  if (text !== undefined) return parseReviewConfig(text);
-  const headText = await io.git(["show", `HEAD:${CONFIG_PATH}`]);
-  return headText !== undefined ? parseReviewConfig(headText) : DEFAULT_CONFIG;
+/** Reads config strictly from the trusted base ref (never from untrusted HEAD), falling back to DEFAULT_CONFIG. */
+const loadConfig = async (io: Pick<ReviewIo, "git">, baseRef: string): Promise<ReviewConfig> => {
+  const text = await io.git(["show", `${baseRef}:${CONFIG_PATH}`]);
+  return text !== undefined ? parseReviewConfig(text) : DEFAULT_CONFIG;
 };
 
 const defaultBaseRef = async (io: Pick<ReviewIo, "git">): Promise<string> => {
@@ -477,6 +514,11 @@ const defaultBaseRef = async (io: Pick<ReviewIo, "git">): Promise<string> => {
     if ((await io.git(["rev-parse", "--verify", "-q", `${candidate}^{commit}`])) !== undefined) return candidate;
   }
   throw new Error("could not find a base branch; pass --base <ref>");
+};
+
+const repoFromPrUrl = (url: string): string | undefined => {
+  const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+/.exec(url);
+  return m?.[1];
 };
 
 const formatFinding = (f: Finding): string => `**${f.priority} ${f.kind}**: ${f.summary}\n\n${f.scenario}`;
@@ -494,48 +536,75 @@ export type ReviewOptions = {
   readonly issue?: number;
   readonly base?: string;
   readonly reviewer?: string;
+  readonly model?: string;
   readonly effort?: Effort;
   readonly post?: boolean;
 };
 
-/** `agent-gh review`: runs local checks + read-only cross-model review in clean clones; posts to PR when open unless `--no-post`. */
+/** `agent-gh review`: runs local checks + read-only cross-model review in clean clones; posts to open PR unless `--no-post`. */
 export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise<number> => {
   const head = await io.git(["rev-parse", "HEAD"]);
   if (!head) throw new Error("not in a git repository");
 
-  let pr: { readonly number: number; readonly title: string; readonly body: string; readonly base: string; readonly head: string; readonly issue?: number } | undefined;
-  if (options.post !== false || options.pr !== undefined) {
-    const viewArgs = ["pr", "view", ...(options.pr !== undefined ? [String(options.pr)] : []), "--json", "number,title,body,baseRefName,headRefOid,closingIssuesReferences"];
-    const res = await io.gh(viewArgs);
-    if (res.code === 0 && res.stdout.trim() !== "") {
-      const data = JSON.parse(res.stdout) as Record<string, unknown>;
-      const issues = Array.isArray(data.closingIssuesReferences) ? (data.closingIssuesReferences as Record<string, unknown>[]) : [];
-      pr = {
-        number: Number(data.number),
-        title: String(data.title ?? ""),
-        body: String(data.body ?? ""),
-        base: String(data.baseRefName ?? ""),
-        head: String(data.headRefOid ?? ""),
-        ...(typeof issues[0]?.number === "number" ? { issue: issues[0].number } : {}),
-      };
-    } else if (options.pr !== undefined) {
-      throw new Error(`could not read pull request #${options.pr}: ${res.stderr.trim()}`);
-    }
+  // Always attempt PR discovery so `--no-post` still gets PR base & closing-issue context.
+  let pr: {
+    readonly number: number;
+    readonly title: string;
+    readonly body: string;
+    readonly state: string;
+    readonly base: string;
+    readonly head: string;
+    readonly repo?: string;
+    readonly issueUrl?: string;
+    readonly issueNumber?: number;
+  } | undefined;
+  const viewArgs = ["pr", "view", ...(options.pr !== undefined ? [String(options.pr)] : []), "--json", "number,title,body,state,url,baseRefName,headRefOid,closingIssuesReferences"];
+  const prRes = await io.gh(viewArgs);
+  if (prRes.code === 0 && prRes.stdout.trim() !== "") {
+    const data = JSON.parse(prRes.stdout) as Record<string, unknown>;
+    const issues = Array.isArray(data.closingIssuesReferences) ? (data.closingIssuesReferences as Record<string, unknown>[]) : [];
+    const targetRepo = typeof data.url === "string" ? repoFromPrUrl(data.url) : undefined;
+    pr = {
+      number: Number(data.number),
+      title: String(data.title ?? ""),
+      body: String(data.body ?? ""),
+      state: String(data.state ?? "OPEN"),
+      base: String(data.baseRefName ?? ""),
+      head: String(data.headRefOid ?? ""),
+      ...(targetRepo ? { repo: targetRepo } : {}),
+      ...(typeof issues[0]?.url === "string" ? { issueUrl: issues[0].url } : {}),
+      ...(typeof issues[0]?.number === "number" ? { issueNumber: issues[0].number } : {}),
+    };
+  } else if (options.pr !== undefined) {
+    throw new Error(`could not read pull request #${options.pr}: ${prRes.stderr.trim()}`);
   }
 
-  if (pr && options.post !== false && pr.head !== "" && pr.head !== head) {
-    throw new Error(`HEAD (${head.slice(0, 8)}) is not PR #${pr.number}'s pushed head (${pr.head.slice(0, 8)}); push first or pass --no-post`);
+  if (options.post !== false && pr !== undefined && pr.state !== "OPEN") {
+    if (options.pr !== undefined) throw new Error(`PR #${pr.number} is ${pr.state.toLowerCase()}, not open; pass --no-post to review it locally`);
+    pr = undefined;
+  }
+  const postPr = options.post !== false && pr !== undefined && pr.state === "OPEN" ? pr : undefined;
+  if (postPr !== undefined && postPr.head !== "" && postPr.head !== head) {
+    throw new Error(`HEAD (${head.slice(0, 8)}) is not PR #${postPr.number}'s pushed head (${postPr.head.slice(0, 8)}); push first or pass --no-post`);
   }
 
   let baseRef = options.base;
+  let baseBranch: string | undefined;
   if (baseRef === undefined) {
     if (pr?.base) {
-      await io.git(["fetch", "-q", "origin", `+refs/heads/${pr.base}:refs/remotes/origin/${pr.base}`]);
-      baseRef = `origin/${pr.base}`;
+      const fetchTarget = pr.repo ? `https://github.com/${pr.repo}.git` : "origin";
+      const fetched = await io.git(["fetch", "-q", fetchTarget, `refs/heads/${pr.base}`]);
+      if (fetched === undefined) throw new Error(`could not fetch base branch ${pr.base} from ${fetchTarget}`);
+      baseRef = "FETCH_HEAD";
+      baseBranch = pr.base;
     } else {
       baseRef = await defaultBaseRef(io);
+      baseBranch = baseRef.replace(/^origin\//, "");
     }
+  } else if ((await io.git(["check-ref-format", "--branch", baseRef.replace(/^origin\//, "")])) !== undefined) {
+    baseBranch = baseRef.replace(/^origin\//, "");
   }
+
   const mergeBase = await io.git(["merge-base", "HEAD", baseRef]);
   if (!mergeBase) throw new Error(`HEAD shares no history with ${baseRef}`);
 
@@ -543,68 +612,83 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   const effort = options.effort ?? config.effort;
 
   let issue: { readonly number: number; readonly title: string; readonly body: string } | undefined;
-  const issueNum = options.issue ?? pr?.issue;
-  if (issueNum !== undefined) {
-    const res = await io.gh(["issue", "view", String(issueNum), "--json", "number,title,body"]);
-    if (res.code === 0 && res.stdout.trim() !== "") {
-      const data = JSON.parse(res.stdout) as Record<string, unknown>;
+  const issueTarget = options.issue !== undefined ? String(options.issue) : (pr?.issueUrl ?? (pr?.issueNumber !== undefined ? String(pr.issueNumber) : undefined));
+  if (issueTarget !== undefined) {
+    const issueRes = await io.gh(["issue", "view", issueTarget, "--json", "number,title,body"]);
+    if (issueRes.code === 0 && issueRes.stdout.trim() !== "") {
+      const data = JSON.parse(issueRes.stdout) as Record<string, unknown>;
       issue = { number: Number(data.number), title: String(data.title ?? ""), body: String(data.body ?? "") };
+    } else if (options.issue !== undefined) {
+      throw new Error(`could not read issue #${options.issue}: ${issueRes.stderr.trim()}`);
     }
   }
 
   const trailerLog = (await io.git(["log", "--no-merges", "--format=%(trailers:key=Agent-Model,valueonly,separator=%x1f)%x1d%(trailers:key=Agent-Harness,valueonly,separator=%x1f)%x1d%(trailers:key=Co-authored-by,valueonly,separator=%x1f)%x1e", `${mergeBase}..${head}`])) ?? "";
   const author = authorFromCommits(trailerLog) ?? detectIdentity(io.env)?.family;
-  const reviewer = pickReviewer(config, author, options.reviewer);
+  const reviewer = pickReviewer(config, author, options.reviewer, io.available, options.model);
 
-  const baseInfo = { ref: pr?.base ?? baseRef.replace(/^origin\//, ""), sha: mergeBase };
+  const cloneBase = {
+    sha: mergeBase,
+    ...(baseBranch ? { ref: baseBranch } : {}),
+    ...(pr?.repo ? { remoteUrl: `https://github.com/${pr.repo}.git` } : {}),
+  };
+  const checkEnv: Record<string, string> = {
+    AGENT_GH_BASE: mergeBase,
+    ...(baseBranch ? { AGENT_GH_BASE_REF: `origin/${baseBranch}` } : {}),
+  };
   const checks = config.checks.length === 0
     ? ({ state: "not run" } as const)
-    : await inClone(io, head, (cwd) => runChecks(io, config, cwd, { AGENT_GH_BASE: mergeBase, AGENT_GH_BASE_REF: `origin/${baseInfo.ref}` }), baseInfo);
+    : await inClone(io, head, (cwd) => runChecks(io, config, cwd, checkEnv), cloneBase);
 
   io.print(`agent-gh: ${checksSummary(checks)}; ${reviewer.model} (${reviewer.family}) at ${effort} is reviewing${pr ? ` #${pr.number}` : ""}`);
 
   const prompt = fullPrompt({ mergeBase, head, checklist: config.checklist, checks, ...(pr ? { pr } : {}), ...(issue ? { issue } : {}) });
   const tmp = io.tempDir();
-  const files = { schema: join(tmp, "schema.json"), out: join(tmp, "review.json") };
-  writeFileSync(files.schema, JSON.stringify(REVIEW_SCHEMA));
-  const { command, stdin } = fullCommand(reviewer, effort, files, prompt);
+  let parsed: Review;
+  try {
+    const files = { schema: join(tmp, "schema.json"), out: join(tmp, "review.json") };
+    writeFileSync(files.schema, JSON.stringify(REVIEW_SCHEMA));
+    const { command, stdin } = fullCommand(reviewer, effort, files, prompt);
 
-  const res = await inClone(io, head, async (cwd) => {
-    if (reviewer.family === "gemini") {
-      await geminiWorkspace(io, cwd, prompt, [
-        { file: "diff.patch", args: ["diff", `${mergeBase}...${head}`] },
-        { file: "log.txt", args: ["log", `${mergeBase}..${head}`] },
-      ]);
-    }
-    return io.runReviewer(command, stdin, cwd);
-  }, baseInfo);
-  if (res.code !== 0) throw new Error(`the ${reviewer.family} reviewer exited with ${res.code}`);
+    const res = await inClone(io, head, async (cwd) => {
+      if (reviewer.family === "gemini") {
+        await geminiWorkspace(io, cwd, prompt, [
+          { file: "diff.patch", args: ["diff", `${mergeBase}...${head}`] },
+          { file: "log.txt", args: ["log", `${mergeBase}..${head}`] },
+        ]);
+      }
+      return io.runReviewer(command, stdin, cwd);
+    }, cloneBase);
+    if (res.code !== 0) throw new Error(`the ${reviewer.family} reviewer exited with ${res.code}`);
+    parsed = parseAnswer(reviewer, res.stdout, reviewer.family === "codex" ? io.readFile(files.out) : "");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 
-  const parsed = parseAnswer(reviewer, res.stdout, reviewer.family === "codex" ? io.readFile(files.out) : "");
-
-  if (pr && options.post !== false) {
+  if (postPr !== undefined) {
     const diff = (await io.git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", mergeBase, head])) ?? "";
     const lines = diffLines(diff);
     const onDiff = (f: Finding) => lines.get(f.file)?.has(f.line) === true;
     const inline = parsed.findings.filter(onDiff);
     const outside = parsed.findings.filter((f) => !onDiff(f));
+    const repoSlug = postPr.repo ?? "{owner}/{repo}";
     const payload = {
       commit_id: head,
       event: "COMMENT",
       body: formatBody(parsed, { reviewer, effort, checks, head }, outside),
       comments: inline.map((f) => ({ path: f.file, line: f.line, side: "RIGHT", body: formatFinding(f) })),
     };
-    const posted = await io.gh(["api", `repos/{owner}/{repo}/pulls/${pr.number}/reviews`, "--input", "-"], JSON.stringify(payload));
+    const posted = await io.gh(["api", `repos/${repoSlug}/pulls/${postPr.number}/reviews`, "--input", "-"], JSON.stringify(payload));
     if (posted.code !== 0) {
       if (inline.length > 0 && posted.stderr.includes("422")) {
         const fallback = { ...payload, body: formatBody(parsed, { reviewer, effort, checks, head }, parsed.findings), comments: [] };
-        const retry = await io.gh(["api", `repos/{owner}/{repo}/pulls/${pr.number}/reviews`, "--input", "-"], JSON.stringify(fallback));
-        if (retry.code !== 0) throw new Error(`could not post review to PR #${pr.number}: ${retry.stderr.trim()}`);
+        const retry = await io.gh(["api", `repos/${repoSlug}/pulls/${postPr.number}/reviews`, "--input", "-"], JSON.stringify(fallback));
+        if (retry.code !== 0) throw new Error(`could not post review to PR #${postPr.number}: ${retry.stderr.trim()}`);
       } else {
-        throw new Error(`could not post review to PR #${pr.number}: ${posted.stderr.trim()}`);
+        throw new Error(`could not post review to PR #${postPr.number}: ${posted.stderr.trim()}`);
       }
     }
-    io.print(`agent-gh: posted ${parsed.verdict} (${parsed.findings.length} finding(s)) on PR #${pr.number}`);
+    io.print(`agent-gh: posted ${parsed.verdict} (${parsed.findings.length} finding(s)) on PR #${postPr.number}`);
   }
 
   io.out(`${JSON.stringify(parsed, null, 2)}\n`);
@@ -614,7 +698,7 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
 
 const SWEEP_BASE = "agent-gh-sweep-base";
 
-export type SweepOptions = { readonly base?: string; readonly reviewer?: string; readonly effort?: Effort };
+export type SweepOptions = { readonly base?: string; readonly reviewer?: string; readonly model?: string; readonly effort?: Effort };
 
 /** `agent-gh sweep`: quick read-only bug sweep of changes since `base`, prints plain text and posts nothing. */
 export const sweep = async (io: ReviewIo, options: SweepOptions = {}): Promise<number> => {
@@ -627,21 +711,26 @@ export const sweep = async (io: ReviewIo, options: SweepOptions = {}): Promise<n
   const config = await loadConfig(io, baseRef);
   const effort = options.effort ?? config.effort;
   const author = detectIdentity(io.env)?.family;
-  const reviewer = pickReviewer(config, author, options.reviewer);
-  const out = join(io.tempDir(), "sweep.md");
-  io.print(`agent-gh: ${reviewer.model} (${reviewer.family}) at ${effort} is sweeping changes since ${baseRef}`);
+  const reviewer = pickReviewer(config, author, options.reviewer, io.available, options.model);
+  const tmp = io.tempDir();
+  try {
+    const out = join(tmp, "sweep.md");
+    io.print(`agent-gh: ${reviewer.model} (${reviewer.family}) at ${effort} is sweeping changes since ${baseRef}`);
 
-  const res = await inClone(io, head, async (cwd) => {
-    if ((await io.git(["-C", cwd, "update-ref", `refs/heads/${SWEEP_BASE}`, baseSha])) === undefined) {
-      throw new Error(`could not set ${SWEEP_BASE} in clone`);
-    }
-    const { command, stdin } = sweepCommand(reviewer, effort, SWEEP_BASE, out);
-    if (reviewer.family === "gemini") {
-      await geminiWorkspace(io, cwd, sweepPrompt(SWEEP_BASE), [{ file: "diff.patch", args: ["diff", `${SWEEP_BASE}...HEAD`] }]);
-    }
-    return io.runReviewer(command, stdin, cwd);
-  });
-  if (res.code !== 0) throw new Error(`the ${reviewer.family} reviewer exited with ${res.code}`);
-  io.out(`${(reviewer.family === "codex" ? io.readFile(out) : res.stdout).trimEnd()}\n`);
-  return 0;
+    const res = await inClone(io, head, async (cwd) => {
+      if ((await io.git(["-C", cwd, "update-ref", `refs/heads/${SWEEP_BASE}`, baseSha])) === undefined) {
+        throw new Error(`could not set ${SWEEP_BASE} in clone`);
+      }
+      const { command, stdin } = sweepCommand(reviewer, effort, SWEEP_BASE, out);
+      if (reviewer.family === "gemini") {
+        await geminiWorkspace(io, cwd, sweepPrompt(SWEEP_BASE), [{ file: "diff.patch", args: ["diff", `${SWEEP_BASE}...HEAD`] }]);
+      }
+      return io.runReviewer(command, stdin, cwd);
+    });
+    if (res.code !== 0) throw new Error(`the ${reviewer.family} reviewer exited with ${res.code}`);
+    io.out(`${(reviewer.family === "codex" ? io.readFile(out) : res.stdout).trimEnd()}\n`);
+    return 0;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 };
