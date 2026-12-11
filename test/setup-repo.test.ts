@@ -23,7 +23,7 @@ test("setupRepo sets squash+auto-merge, protects first, creates rulesets + immut
       if (!isBot && args[2] === "PATCH" && args[3] === "repos/johnrees/widget") return { code: 0, stdout: "{}", stderr: "" };
       if (!isBot && args[3] === "repos/johnrees/widget/rulesets?includes_parents=false") return { code: 0, stdout: "[[]]", stderr: "" };
       if (!isBot && args[2] === "POST" && args[3] === "repos/johnrees/widget/rulesets") return { code: 0, stdout: "{}", stderr: "" };
-      if (!isBot && args[1] === "repos/johnrees/widget/branches/main/protection/required_status_checks") return { code: 1, stdout: "", stderr: "gh: Not Found (HTTP 404)" };
+      if (!isBot && args[3] === "repos/johnrees/widget/branches?protected=true") return { code: 0, stdout: "[[]]", stderr: "" };
       if (!isBot && args[2] === "PUT" && args[3] === "repos/johnrees/widget/immutable-releases") return { code: 0, stdout: "", stderr: "" };
       if (!isBot && args[2] === "PUT" && args[3] === "repos/johnrees/widget/collaborators/johnreesbot") return { code: 0, stdout: JSON.stringify({ id: 99, permissions: "write" }), stderr: "" };
       if (!isBot && args[1] === "repos/johnrees/widget/collaborators/johnreesbot/permission") return { code: 0, stdout: JSON.stringify({ permission: "write", role_name: "write" }), stderr: "" };
@@ -90,6 +90,7 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
             name: "agent-gh: default branch",
             target: "branch",
             enforcement: "active",
+            conditions: { ref_name: { include: ["refs/heads/release/*"], exclude: ["~DEFAULT_BRANCH"] } },
             rules: [
               { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }, { context: "agent-review" }] } },
               { type: "pull_request", parameters: { required_approving_review_count: 2, require_code_owner_review: true, require_last_push_approval: true, dismiss_stale_reviews_on_push: false, required_review_thread_resolution: false } },
@@ -111,12 +112,22 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
       if (!isBot && key === "api -X PUT repos/johnrees/old/rulesets/10 --input -") { actions.push(`put-ruleset:10:${opts?.stdin}`); return { code: 0, stdout: "{}", stderr: "" }; }
       if (!isBot && key === "api -X PUT repos/johnrees/old/rulesets/11 --input -") { actions.push(`put-ruleset:11:${opts?.stdin}`); return { code: 0, stdout: "{}", stderr: "" }; }
       if (!isBot && key === "api -X PUT repos/johnrees/old/rulesets/21 --input -") { actions.push(`put-ruleset:21:${opts?.stdin}`); return { code: 0, stdout: "{}", stderr: "" }; }
+      if (!isBot && key === "api --paginate --slurp repos/johnrees/old/branches?protected=true") {
+        return { code: 0, stdout: JSON.stringify([[{ name: "main" }, { name: "release/v1" }]]), stderr: "" };
+      }
       if (!isBot && key === "api repos/johnrees/old/branches/main/protection/required_status_checks") {
         return { code: 0, stdout: JSON.stringify({ strict: true, checks: [{ context: "CI", app_id: 15368 }, { context: "custom-any", app_id: null }, { context: "agent-review", app_id: null }] }), stderr: "" };
+      }
+      if (!isBot && key === "api repos/johnrees/old/branches/release%2Fv1/protection/required_status_checks") {
+        return { code: 0, stdout: JSON.stringify({ strict: false, checks: [{ context: "agent-hold", app_id: null }] }), stderr: "" };
       }
       if (!isBot && key === "api -X PATCH repos/johnrees/old/branches/main/protection/required_status_checks --input -") {
         actions.push(`patch-classic:${opts?.stdin}`);
         return { code: 0, stdout: "{}", stderr: "" };
+      }
+      if (!isBot && key === "api -X DELETE repos/johnrees/old/branches/release%2Fv1/protection/required_status_checks") {
+        actions.push("delete-classic:release/v1");
+        return { code: 0, stdout: "", stderr: "" };
       }
       if (!isBot && key === "api -X PUT repos/johnrees/old/immutable-releases") return { code: 0, stdout: "", stderr: "" };
       if (!isBot && key === "api -X PUT repos/johnrees/old/collaborators/johnreesbot -f permission=push") return { code: 0, stdout: "", stderr: "" };
@@ -130,9 +141,11 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
   expect(await setupRepo(io, { repo: "johnrees/old" })).toBe(0);
   expect(actions).toContain("delete-ruleset:20");
   const put10 = JSON.parse(actions.find((a) => a.startsWith("put-ruleset:10:"))?.slice("put-ruleset:10:".length) ?? "{}") as {
+    conditions: { ref_name: { include: string[]; exclude: string[] } };
     rules: { type: string; parameters?: Record<string, unknown> }[];
   };
-  // Preserves admin-added CI check, 2 approvals, CODEOWNERS, last-push approval; enforces squash + stale dismissal + strips v1 agent-review.
+  // Preserves extra protected refs, admin-added CI check, 2 approvals, CODEOWNERS, last-push approval; enforces ~DEFAULT_BRANCH, squash, stale dismissal, and strips v1 agent-review.
+  expect(put10.conditions.ref_name).toEqual({ include: ["refs/heads/release/*", "~DEFAULT_BRANCH"], exclude: [] });
   expect(put10.rules.find((r) => r.type === "required_status_checks")?.parameters?.required_status_checks).toEqual([{ context: "ci" }]);
   expect(put10.rules.find((r) => r.type === "pull_request")?.parameters).toEqual({
     required_approving_review_count: 2,
@@ -144,6 +157,7 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
   });
   expect(actions.some((a) => a.startsWith("put-ruleset:21:") && a.includes('"context":"check"') && !a.includes("agent-threads"))).toBe(true);
   expect(actions).toContain('patch-classic:{"strict":true,"checks":[{"context":"CI","app_id":15368},{"context":"custom-any","app_id":-1}]}');
+  expect(actions).toContain("delete-classic:release/v1");
   // Invite 77 had admin permissions — must be downgraded to write BEFORE bot accepts it.
   expect(actions.indexOf("downgrade:77")).toBeGreaterThan(-1);
   expect(actions.indexOf("accept:77")).toBeGreaterThan(actions.indexOf("downgrade:77"));
@@ -160,7 +174,7 @@ test("setupRepo rejects empty args, non-admin callers, duplicate rulesets, admin
       if (key === "api -X PATCH repos/johnrees/widget --input -") return { code: 0, stdout: "{}", stderr: "" };
       if (key === "api --paginate --slurp repos/johnrees/widget/rulesets?includes_parents=false") return { code: 0, stdout: "[]", stderr: "" };
       if (key === "api -X POST repos/johnrees/widget/rulesets --input -") return { code: 0, stdout: "{}", stderr: "" };
-      if (key === "api repos/johnrees/widget/branches/main/protection/required_status_checks") return { code: 1, stdout: "", stderr: "HTTP 404" };
+      if (key === "api --paginate --slurp repos/johnrees/widget/branches?protected=true") return { code: 0, stdout: "[]", stderr: "" };
       if (key === "api -X PUT repos/johnrees/widget/immutable-releases") return { code: 0, stdout: "", stderr: "" };
       if (key === "api -X PUT repos/johnrees/widget/collaborators/johnreesbot -f permission=push") return { code: 0, stdout: "", stderr: "" };
       if (key === "api --paginate --slurp repos/johnrees/widget/invitations") return { code: 0, stdout: "[]", stderr: "" };
@@ -186,6 +200,19 @@ test("setupRepo rejects empty args, non-admin callers, duplicate rulesets, admin
       stderr: "",
     }),
   }), { repo: "johnrees/widget", bot: "johnreesbot" })).rejects.toThrow("multiple rulesets");
+
+  await expect(setupRepo(baseIo({
+    "api --paginate --slurp repos/johnrees/widget/rulesets?includes_parents=false": () => ({
+      code: 0,
+      stdout: JSON.stringify([[{ id: 9, name: "agent-gh: default branch", target: "branch" }]]),
+      stderr: "",
+    }),
+    "api repos/johnrees/widget/rulesets/9": () => ({
+      code: 0,
+      stdout: JSON.stringify({ id: 9, name: "agent-gh: default branch", target: "branch", bypass_actors: [{ actor_id: 4, actor_type: "RepositoryRole", bypass_mode: "always" }] }),
+      stderr: "",
+    }),
+  }), { repo: "johnrees/widget", bot: "johnreesbot" })).rejects.toThrow("non-admin RepositoryRole 4");
 
   await expect(setupRepo(baseIo({
     "api repos/johnrees/widget/collaborators/johnreesbot/permission": () => ({ code: 0, stdout: JSON.stringify({ permission: "admin", role_name: "admin" }), stderr: "" }),

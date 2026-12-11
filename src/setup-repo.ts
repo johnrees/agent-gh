@@ -89,12 +89,13 @@ export const defaultSetupRepoIo = (env: Env): SetupRepoIo => ({
 
 type RuleObj = { readonly type?: string; readonly parameters?: Record<string, unknown> };
 type BypassActor = { readonly actor_id?: number; readonly actor_type?: string; readonly bypass_mode?: string };
+type RefConditions = { readonly ref_name?: { readonly include?: readonly string[]; readonly exclude?: readonly string[] } };
 type FullRuleset = {
   readonly id?: number;
   readonly name?: string;
   readonly target?: string;
   readonly enforcement?: string;
-  readonly conditions?: unknown;
+  readonly conditions?: RefConditions;
   readonly bypass_actors?: readonly BypassActor[];
   readonly rules?: readonly RuleObj[];
 };
@@ -143,14 +144,23 @@ const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) 
     }
   }
   const actors = [...(cur.bypass_actors ?? [])];
+  for (const a of actors) {
+    if (a.actor_type === "RepositoryRole" && a.actor_id !== 5) {
+      throw new Error(`ruleset "${spec.name}" grants bypass to non-admin RepositoryRole ${a.actor_id}; remove it before running setup-repo`);
+    }
+  }
   if (!actors.some((a) => a.actor_type === "RepositoryRole" && a.actor_id === 5)) {
     actors.push(...spec.bypass_actors);
   }
+  const wantIncludes = spec.conditions.ref_name.include;
+  const curRef = cur.conditions?.ref_name;
+  const include = [...new Set([...(curRef?.include ?? []), ...wantIncludes])];
+  const exclude = (curRef?.exclude ?? []).filter((e) => !(wantIncludes as readonly string[]).includes(e));
   return {
     name: spec.name,
     target: spec.target,
     enforcement: spec.enforcement,
-    conditions: spec.conditions,
+    conditions: { ...cur.conditions, ref_name: { include, exclude } },
     bypass_actors: actors,
     rules: merged,
   };
@@ -245,24 +255,29 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
     }
   }
 
-  if (repoData.default_branch) {
-    const branchPath = `repos/${repo}/branches/${encodeURIComponent(repoData.default_branch)}/protection/required_status_checks`;
+  const protectedBranches = flattenPages(
+    await requireGh(io, ["api", "--paginate", "--slurp", `repos/${repo}/branches?protected=true`], `could not list protected branches on ${repo}`),
+  ) as { name?: string }[];
+  for (const b of protectedBranches) {
+    if (!b.name) continue;
+    const branchPath = `repos/${repo}/branches/${encodeURIComponent(b.name)}/protection/required_status_checks`;
     const prot = await io.gh(["api", branchPath]);
     if (prot.code !== 0) {
-      if (!/\b404\b/.test(prot.stderr)) throw new Error(`could not read ${repoData.default_branch} branch protection: ${prot.stderr.trim() || `gh exited with ${prot.code}`}`);
-    } else if (prot.stdout.trim()) {
-      const data = JSON.parse(prot.stdout) as { strict?: boolean; checks?: { context: string; app_id?: number | null }[]; contexts?: string[] };
-      const checks: { context: string; app_id?: number | null }[] = Array.isArray(data.checks) ? data.checks : (data.contexts ?? []).map((context) => ({ context }));
-      const kept = checks.filter((c) => !V1_STATUS_CHECKS.has(c.context));
-      if (kept.length < checks.length) {
-        if (kept.length === 0) {
-          await requireGh(io, ["api", "-X", "DELETE", branchPath], "could not remove retired v1 branch protection checks");
-        } else {
-          const payload = { strict: Boolean(data.strict), checks: kept.map((c) => ({ context: c.context, app_id: c.app_id ?? -1 })) };
-          await requireGh(io, ["api", "-X", "PATCH", branchPath, "--input", "-"], "could not update branch protection checks", { stdin: JSON.stringify(payload) });
-        }
-        io.print(`agent-gh: removed retired v1 status checks from ${repoData.default_branch} branch protection`);
+      if (!/\b404\b/.test(prot.stderr)) throw new Error(`could not read ${b.name} branch protection: ${prot.stderr.trim() || `gh exited with ${prot.code}`}`);
+      continue;
+    }
+    if (!prot.stdout.trim()) continue;
+    const data = JSON.parse(prot.stdout) as { strict?: boolean; checks?: { context: string; app_id?: number | null }[]; contexts?: string[] };
+    const checks: { context: string; app_id?: number | null }[] = Array.isArray(data.checks) ? data.checks : (data.contexts ?? []).map((context) => ({ context }));
+    const kept = checks.filter((c) => !V1_STATUS_CHECKS.has(c.context));
+    if (kept.length < checks.length) {
+      if (kept.length === 0) {
+        await requireGh(io, ["api", "-X", "DELETE", branchPath], `could not remove retired v1 branch protection checks on ${b.name}`);
+      } else {
+        const payload = { strict: Boolean(data.strict), checks: kept.map((c) => ({ context: c.context, app_id: c.app_id ?? -1 })) };
+        await requireGh(io, ["api", "-X", "PATCH", branchPath, "--input", "-"], `could not update branch protection checks on ${b.name}`, { stdin: JSON.stringify(payload) });
       }
+      io.print(`agent-gh: removed retired v1 status checks from ${b.name} branch protection`);
     }
   }
 
