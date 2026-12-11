@@ -1,6 +1,6 @@
 # agent-gh
 
-Minimal tooling for coding agents working with GitHub (~750 lines of TypeScript):
+Minimal tooling for coding agents working with GitHub:
 
 1. **Local checks + read-only cross-model review** (`agent-gh review`, `agent-gh sweep`) using your local CLI subscriptions (`codex`, `claude`, `agy`) in clean throwaway clones — no CI minutes or API keys required.
 2. **Commit attribution** (`agent-gh commit-msg`) via a global git hook that records `Agent-Harness`, `Agent-Model`, `Agent-Effort`, and `Agent-Session` trailers on agent commits while leaving human commits untouched.
@@ -24,7 +24,7 @@ GitHub itself handles access control via a **bot collaborator account** and nati
 
 ### Upgrading from v1
 
-- Run `agent-gh install` (automatically removes the retired v1 global `hook.agent-gh-push` hook), remove `~/.local/share/agent-gh/shims`, unset any v1 `credential.https://github.com.helper`, and remove Claude's old `session-env` hook if present.
+- Run `agent-gh install` (automatically removes retired v1 shims, shell rc PATH blocks, global `hook.agent-gh-push`, git `credential`/`pushInsteadOf`/`insteadOf` config, Claude's `session-env` hook, and v1 agent instruction blocks) and then `agent-gh doctor`. If you had `--agent-machine` git credentials, run `gh auth setup-git` afterwards.
 - In repositories that used v1's Actions workflows, remove retired `agent-review`, `agent-threads`, and `agent-hold` required status checks from branch rulesets.
 
 ## New Repo Setup
@@ -61,4 +61,4 @@ agent-gh --version
   - **Codex:** `sandbox_mode="read-only"`, `--ephemeral`.
   - **Claude:** `--restricted`, `--tools Read,Grep,Glob,Bash`, allowed only `git diff`/`log`/`show`, `--permission-mode dontAsk`.
   - **Gemini (`agy`):** `--mode plan`, `--settings` with `allow: []`, `deny: ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"]`, and `allowNonWorkspaceAccess: false`; strips `.agents`/`.agent`/`_agents`/`_agent`/`.agent-gh-review`, relocates root `AGENTS.md`/`GEMINI.md` under `.agent-gh-review/` (so `agy` cannot expand `@[label](path)` includes outside the clone), and writes git outputs with `--no-ext-diff --no-textconv`. Never passes `--agent`. *(Known limit: `agy` has no setting to disable `search_web`.)*
-  - If an open PR exists (and `--no-post` is not set), posts the review via `gh pr review --comment`. Exits `0` only if checks passed (or skipped) and the verdict is `VERDICT: approve`.
+  - If an open PR exists (and `--no-post` is not set), posts a commit-pinned `COMMENT` review via `gh api` (falling back to `gh pr review --comment`). Exits `0` only if checks passed (or skipped) and the verdict is `VERDICT: approve`.

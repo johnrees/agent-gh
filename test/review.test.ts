@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  authorFromCommits,
+  authorsFromCommits,
   DEFAULT_CONFIG,
   geminiWorkspace,
   parseReviewConfig,
@@ -52,12 +52,13 @@ test("parseReviewConfig parses minimal and legacy configs and refuses invalid fi
   expect(() => parseReviewConfig(JSON.stringify({ reviewers: { kimi: { model: "x" } } }))).toThrow("unknown reviewer kimi");
 });
 
-test("pickReviewer, authorFromCommits, and parseVerdict", () => {
+test("pickReviewer, authorsFromCommits, and parseVerdict", () => {
   expect(pickReviewer(DEFAULT_CONFIG, "claude")).toEqual({ family: "codex", model: "gpt-6.2-sol" });
+  expect(pickReviewer(DEFAULT_CONFIG, ["claude", "codex"])).toEqual({ family: "gemini", model: "gemini-4-neon" });
   expect(pickReviewer(DEFAULT_CONFIG, undefined, undefined, (f) => f === "claude")).toEqual({ family: "claude", model: "claude-opus-5-5" });
   expect(pickReviewer(DEFAULT_CONFIG, "claude", "codex", () => true, "gpt-6.2-sol")).toEqual({ family: "codex", model: "gpt-6.2-sol" });
-  expect(authorFromCommits("gemini-4-neon\x1dagy\x1e")).toBe("gemini");
-  expect(authorFromCommits("gemini-4-neon\x1dagy\x1eclaude-opus-5-5\x1dclaude\x1e")).toBeUndefined();
+  expect(authorsFromCommits("gemini-4-neon\x1dagy\x1e")).toEqual(["gemini"]);
+  expect(authorsFromCommits("gemini-4-neon\x1dagy\x1eclaude-opus-5-5\x1dclaude\x1e")).toEqual(["gemini", "claude"]);
   expect(parseVerdict("VERDICT: approve\n\nNo defects found.")).toBe("approve");
   expect(parseVerdict("VERDICT: changes_requested\n- P1 bug")).toBe("changes_requested");
   expect(parseVerdict("VERDICT: changes_requested\n\nAfter fixing X:\nVERDICT: approve")).toBe("changes_requested");
@@ -111,7 +112,7 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
   repo.gitSync(["checkout", "-q", "-b", "feat"]);
   const head = repo.commit("a.txt", "one\ntwo\n", "add two\n\nAgent-Harness: claude\nAgent-Model: claude-opus-5-5");
 
-  const posted: string[] = [];
+  const posted: { args: readonly string[]; body: string }[] = [];
   const ran: { cmd: readonly string[]; prepared?: string }[] = [];
   const temps: string[] = [];
   let stdout = "";
@@ -127,8 +128,8 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
       if (args[0] === "issue" && args[1] === "view") {
         return { code: 0, stdout: JSON.stringify({ number: 1, title: "Need two", body: "Please add two." }), stderr: "" };
       }
-      if (args[0] === "pr" && args[1] === "review") {
-        posted.push(stdin ?? "");
+      if (args[0] === "api" && args[3] === "repos/johnrees/widget/pulls/5/reviews") {
+        posted.push({ args, body: stdin ?? "" });
         return { code: 0, stdout: "", stderr: "" };
       }
       return { code: 1, stdout: "", stderr: "unexpected" };
@@ -151,7 +152,10 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
   expect(await review(io, { base: "main" })).toBe(0);
   expect(ran[0]?.cmd[0]).toBe("codex");
   expect(posted).toHaveLength(1);
-  expect(posted[0]).toContain("Approved");
+  const payload = JSON.parse(posted[0]?.body ?? "{}") as { commit_id?: string; event?: string; body?: string };
+  expect(payload.commit_id).toBe(head);
+  expect(payload.event).toBe("COMMENT");
+  expect(payload.body).toContain("Approved");
   expect(stdout).toContain("VERDICT: approve");
   expect(temps.every((d) => !existsSync(d))).toBe(true);
 
@@ -169,6 +173,45 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
   expect(ran[1]?.prepared).toContain(".agent-gh-review/diff.patch");
   expect(posted).toHaveLength(1);
   expect(temps.every((d) => !existsSync(d))).toBe(true);
+});
+
+test("review falls back to origin when HTTPS fetch fails and pins FETCH_HEAD to a SHA before reading config", async () => {
+  const repo = makeRepo();
+  const base = repo.commit("a.txt", "one\n", "base");
+  repo.gitSync(["checkout", "-q", "-b", "feat"]);
+  const head = repo.commit("a.txt", "two\n", "change");
+
+  const gitCalls: readonly string[][] = [];
+  const io: ReviewIo = {
+    env: {},
+    git: async (args) => {
+      (gitCalls as string[][]).push([...args]);
+      if (args[0] === "fetch") return args[2] === "origin" ? "" : undefined;
+      if (args[0] === "rev-parse" && args[1] === "FETCH_HEAD") return base;
+      return repo.git(args);
+    },
+    available: () => true,
+    gh: async (args) => args[0] === "pr" && args[1] === "view"
+      ? { code: 0, stdout: JSON.stringify({ number: 7, title: "SSH", body: "", state: "OPEN", url: "https://github.com/johnrees/private/pull/7", baseRefName: "main", headRefOid: head, closingIssuesReferences: [] }), stderr: "" }
+      : { code: 0, stdout: "", stderr: "" },
+    runCheck: async () => ({ code: 0, output: "", timedOut: false }),
+    runReviewer: async (cmd) => {
+      const text = "VERDICT: approve\n";
+      const o = cmd.indexOf("-o");
+      if (o !== -1) writeFileSync(cmd[o + 1] as string, text);
+      return { code: 0, stdout: o === -1 ? text : "", stderr: "" };
+    },
+    readFile: (p) => readFileSync(p, "utf8"),
+    tempDir: () => mkdtempSync(join(tmpdir(), "agent-gh-t-")),
+    print: () => {},
+    out: () => {},
+  };
+
+  expect(await review(io, { post: false })).toBe(0);
+  const fetches = gitCalls.filter((c) => c[0] === "fetch");
+  expect(fetches.map((c) => c[2])).toEqual(["https://github.com/johnrees/private.git", "origin"]);
+  const shows = gitCalls.filter((c) => c[0] === "show");
+  expect(shows).toEqual([["show", `${base}:.github/agent-review.json`]]);
 });
 
 test("spawnCheck exits cleanly when a check leaves a background child holding stdout open", async () => {

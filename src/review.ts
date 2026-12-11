@@ -78,7 +78,7 @@ export const parseReviewConfig = (raw: string): ReviewConfig => {
 
 export const pickReviewer = (
   config: ReviewConfig,
-  author: string | undefined,
+  authors: readonly string[] | string | undefined,
   explicit?: string,
   available: (f: ReviewerFamily) => boolean = () => true,
   model?: string,
@@ -90,13 +90,14 @@ export const pickReviewer = (
     if (!available(found.family)) throw new Error(`reviewer ${found.family} requires \`${REVIEWER_BINS[found.family]}\` on PATH`);
     return apply(found);
   }
-  const other = config.reviewers.filter((r) => r.family !== author);
+  const excluded = new Set(Array.isArray(authors) ? authors : authors ? [authors] : []);
+  const other = config.reviewers.filter((r) => !excluded.has(r.family));
   const picked = other.find((r) => available(r.family));
-  if (!picked) throw new Error(`no installed cross-family reviewer available (author: ${author ?? "unknown"})`);
+  if (!picked) throw new Error(`no installed cross-family reviewer available (authors: ${excluded.size ? [...excluded].join(", ") : "unknown"})`);
   return apply(picked);
 };
 
-export const authorFromCommits = (log: string): string | undefined => {
+export const authorsFromCommits = (log: string): string[] => {
   const seen = new Set<string>();
   for (const entry of log.split("\x1e").slice(0, -1)) {
     const [models = "", harnesses = ""] = entry.split("\x1d");
@@ -105,7 +106,7 @@ export const authorFromCommits = (log: string): string | undefined => {
     const fam = byModel ?? (h === "claude" || h === "codex" ? h : undefined);
     if (fam) seen.add(fam);
   }
-  return seen.size === 1 ? [...seen][0] : undefined;
+  return [...seen];
 };
 
 export const GEMINI_DIR = ".agent-gh-review";
@@ -220,7 +221,7 @@ export const inClone = async <T>(
   base?: { readonly ref?: string; readonly sha: string; readonly remoteUrl?: string },
 ): Promise<T> => {
   const common = await io.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-  const originUrl = base?.remoteUrl ?? (await io.git(["remote", "get-url", "origin"]));
+  const originUrl = (await io.git(["remote", "get-url", "origin"])) ?? base?.remoteUrl;
   const root = io.tempDir();
   const dir = join(root, "checkout");
   try {
@@ -335,8 +336,11 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   if (!baseRef) {
     if (pr?.base) {
       const target = pr.repo ? `https://github.com/${pr.repo}.git` : "origin";
-      if ((await io.git(["fetch", "-q", target, `refs/heads/${pr.base}`])) === undefined) throw new Error(`could not fetch ${pr.base} from ${target}`);
-      baseRef = "FETCH_HEAD";
+      const fetched = (await io.git(["fetch", "-q", target, `refs/heads/${pr.base}`])) !== undefined
+        || (target !== "origin" && (await io.git(["fetch", "-q", "origin", `refs/heads/${pr.base}`])) !== undefined);
+      if (!fetched) throw new Error(`could not fetch ${pr.base} from ${target}`);
+      baseRef = await io.git(["rev-parse", "FETCH_HEAD"]);
+      if (!baseRef) throw new Error(`could not resolve fetched ${pr.base}`);
       baseBranch = pr.base;
     } else {
       const sym = await io.git(["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]);
@@ -348,11 +352,13 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
     baseBranch = baseRef.replace(/^origin\//, "");
   }
 
-  const mergeBase = await io.git(["merge-base", "HEAD", baseRef]);
+  const baseCommit = await io.git(["rev-parse", `${baseRef}^{commit}`]);
+  if (!baseCommit) throw new Error(`could not resolve base ref ${baseRef}`);
+  const mergeBase = await io.git(["merge-base", "HEAD", baseCommit]);
   if (!mergeBase) throw new Error(`HEAD shares no history with ${baseRef}`);
 
-  // Read config strictly from trusted baseRef (never untrusted HEAD).
-  const cfgText = await io.git(["show", `${baseRef}:${CONFIG_PATH}`]);
+  // Read config strictly from immutable trusted baseCommit (never untrusted HEAD or mutable FETCH_HEAD).
+  const cfgText = await io.git(["show", `${baseCommit}:${CONFIG_PATH}`]);
   const config = cfgText !== undefined ? parseReviewConfig(cfgText) : DEFAULT_CONFIG;
   const effort = options.effort ?? config.effort;
 
@@ -369,8 +375,10 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   }
 
   const log = (await io.git(["log", "--no-merges", "--format=%(trailers:key=Agent-Model,valueonly,separator=%x1f)%x1d%(trailers:key=Agent-Harness,valueonly,separator=%x1f)%x1e", `${mergeBase}..${head}`])) ?? "";
-  const author = authorFromCommits(log) ?? detectIdentity(io.env)?.family;
-  const reviewer = pickReviewer(config, author, options.reviewer, io.available, options.model);
+  const commitAuthors = authorsFromCommits(log);
+  const sessionFamily = detectIdentity(io.env)?.family;
+  const authors = commitAuthors.length > 0 ? commitAuthors : sessionFamily ? [sessionFamily] : [];
+  const reviewer = pickReviewer(config, authors, options.reviewer, io.available, options.model);
 
   const cloneBase = { sha: mergeBase, ...(baseBranch ? { ref: baseBranch } : {}), ...(pr?.repo ? { remoteUrl: `https://github.com/${pr.repo}.git` } : {}) };
   let checksOk = true;
@@ -415,8 +423,13 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   const verdict = parseVerdict(body);
   if (postPr) {
     const header = `**${verdict === "approve" ? "Approved" : "Changes requested"}** by \`${reviewer.model}\` (${reviewer.family}, ${effort}) on \`${head.slice(0, 8)}\` — checks ${checksNote}.\n\n`;
-    const repoFlag = postPr.repo ? ["--repo", postPr.repo] : [];
-    const posted = await io.gh(["pr", "review", String(postPr.number), ...repoFlag, "--comment", "--body-file", "-"], `${header}${body}\n`);
+    const reviewBody = `${header}${body}\n`;
+    const posted = postPr.repo
+      ? await io.gh(
+          ["api", "--method", "POST", `repos/${postPr.repo}/pulls/${postPr.number}/reviews`, "--input", "-"],
+          JSON.stringify({ commit_id: head, event: "COMMENT", body: reviewBody }),
+        )
+      : await io.gh(["pr", "review", String(postPr.number), "--comment", "--body-file", "-"], reviewBody);
     if (posted.code !== 0) throw new Error(`could not post review to PR #${postPr.number}: ${posted.stderr.trim()}`);
     io.print(`agent-gh: posted ${verdict} on PR #${postPr.number}`);
   }
