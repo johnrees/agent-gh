@@ -64,11 +64,11 @@ const main = async (argv: readonly string[]): Promise<number> => {
       const a = rest[i] as string;
       if (a === "--repo" && rest[i + 1] !== undefined) { repo = rest[++i]; continue; }
       if (a === "--bot" && rest[i + 1] !== undefined) { bot = rest[++i]; continue; }
-      if (!a.startsWith("-") && !repo) { repo = a; continue; }
+      if (!a.startsWith("-") && repo === undefined) { repo = a; continue; }
       console.error(USAGE);
       return 1;
     }
-    return setupRepo(defaultSetupRepoIo(process.env), { ...(repo ? { repo } : {}), ...(bot ? { bot } : {}) });
+    return setupRepo(defaultSetupRepoIo(process.env), { ...(repo !== undefined ? { repo } : {}), ...(bot !== undefined ? { bot } : {}) });
   }
   if (cmd === "review" || cmd === "sweep") {
     const isSweep = cmd === "sweep" || rest[0] === "sweep";

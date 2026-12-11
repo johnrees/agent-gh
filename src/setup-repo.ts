@@ -14,6 +14,13 @@ const isValidRepo = (r: string): boolean => {
   return extra === undefined && !!owner && !!name && USER_RE.test(owner) && /^[A-Za-z0-9_.-]+$/.test(name) && name !== "." && name !== "..";
 };
 const TOKEN_VARS = ["GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"] as const;
+const V1_STATUS_CHECKS = new Set(["agent-review", "agent-threads", "agent-hold"]);
+export const REPO_SETTINGS = {
+  allow_auto_merge: true,
+  allow_squash_merge: true,
+  allow_merge_commit: false,
+  allow_rebase_merge: false,
+} as const;
 
 export const RULESETS = [
   {
@@ -33,6 +40,7 @@ export const RULESETS = [
           require_code_owner_review: false,
           require_last_push_approval: false,
           required_review_thread_resolution: true,
+          allowed_merge_methods: ["squash"],
         },
       },
     ],
@@ -91,14 +99,16 @@ const requireGh = async (io: SetupRepoIo, args: readonly string[], label: string
  * then invites the bot collaborator (Write) and auto-accepts if default `gh` is logged in as the bot.
  */
 export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {}): Promise<number> => {
-  let repo = options.repo?.trim();
-  if (!repo) {
+  let repo: string;
+  if (options.repo !== undefined) {
+    repo = options.repo.trim();
+  } else {
     repo = (await requireGh(io, ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], "could not resolve repo")).trim();
   }
   if (!isValidRepo(repo)) throw new Error(`invalid repo "${repo}"; expected OWNER/REPO`);
 
   const adminLogin = (await requireGh(io, ["api", "user", "--jq", ".login"], "could not read GitHub user")).trim();
-  const repoData = JSON.parse(await requireGh(io, ["api", `repos/${repo}`], `could not read ${repo}`)) as { permissions?: { admin?: boolean } };
+  const repoData = JSON.parse(await requireGh(io, ["api", `repos/${repo}`], `could not read ${repo}`)) as { permissions?: { admin?: boolean }; default_branch?: string };
   if (repoData.permissions?.admin !== true) {
     throw new Error(`admin access required on ${repo} (logged in as ${adminLogin}); run with GH_CONFIG_DIR=<admin-gh-dir> agent-gh setup-repo`);
   }
@@ -110,22 +120,29 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
     if (r.code === 0 && r.stdout.trim()) botGhLogin = r.stdout.trim();
   }
 
-  const bot = options.bot?.trim() || (botGhLogin && botGhLogin.toLowerCase() !== adminLogin.toLowerCase() ? botGhLogin : undefined);
-  if (!bot) throw new Error("pass --bot <username> (or run with GH_CONFIG_DIR=<admin-gh-dir> while default gh is logged in as the bot)");
+  const bot = options.bot !== undefined
+    ? options.bot.trim()
+    : (botGhLogin && botGhLogin.toLowerCase() !== adminLogin.toLowerCase() ? botGhLogin : undefined);
+  if (bot === undefined) throw new Error("pass --bot <username> (or run with GH_CONFIG_DIR=<admin-gh-dir> while default gh is logged in as the bot)");
   if (!USER_RE.test(bot)) throw new Error(`invalid GitHub username "${bot}"`);
   if (bot.toLowerCase() === adminLogin.toLowerCase()) throw new Error(`bot (${bot}) must differ from admin (${adminLogin})`);
   const canAccept = bEnv !== undefined && botGhLogin !== undefined && botGhLogin.toLowerCase() === bot.toLowerCase();
 
-  // 1. Protect first (rulesets + immutable releases) before granting collaborator write access.
+  // 1. Protect first (repo merge settings, rulesets, v1 check cleanup, immutable releases) before granting write access.
+  await requireGh(io, ["api", "-X", "PATCH", `repos/${repo}`, "--input", "-"], `could not update merge settings on ${repo}`, { stdin: JSON.stringify(REPO_SETTINGS) });
+  io.print("agent-gh: configured squash-only PRs and auto-merge");
+
   const existing = flattenPages(
     await requireGh(io, ["api", "--paginate", "--slurp", `repos/${repo}/rulesets?includes_parents=false`], `could not list rulesets on ${repo}`),
   ) as { id?: number; name?: string; target?: string }[];
 
+  const managedIds = new Set<number>();
   for (const spec of RULESETS) {
     const matches = existing.filter((r) => r.name === spec.name && r.target === spec.target && typeof r.id === "number");
     if (matches.length > 1) throw new Error(`multiple rulesets named "${spec.name}" (${spec.target}) on ${repo}; remove duplicates first`);
     const id = matches[0]?.id;
     if (id !== undefined) {
+      managedIds.add(id);
       await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/rulesets/${id}`, "--input", "-"], `could not update ruleset "${spec.name}"`, { stdin: JSON.stringify(spec) });
       io.print(`agent-gh: updated ruleset "${spec.name}"`);
     } else {
@@ -134,34 +151,101 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
     }
   }
 
+  // Strip retired v1 status checks (`agent-review`, `agent-threads`, `agent-hold`) from any pre-existing rulesets or classic protection.
+  for (const r of existing) {
+    if (typeof r.id !== "number" || managedIds.has(r.id) || r.target !== "branch") continue;
+    const full = JSON.parse(await requireGh(io, ["api", `repos/${repo}/rulesets/${r.id}`], `could not read ruleset ${r.id}`)) as {
+      name?: string; target?: string; enforcement?: string; conditions?: unknown; bypass_actors?: unknown;
+      rules?: { type?: string; parameters?: { required_status_checks?: { context?: string }[]; [k: string]: unknown } }[];
+    };
+    let changed = false;
+    const nextRules = (full.rules ?? []).flatMap((rule) => {
+      if (rule.type !== "required_status_checks" || !Array.isArray(rule.parameters?.required_status_checks)) return [rule];
+      const kept = rule.parameters.required_status_checks.filter((c) => !V1_STATUS_CHECKS.has(c.context ?? ""));
+      if (kept.length === rule.parameters.required_status_checks.length) return [rule];
+      changed = true;
+      return kept.length > 0 ? [{ ...rule, parameters: { ...rule.parameters, required_status_checks: kept } }] : [];
+    });
+    if (!changed) continue;
+    if (nextRules.length === 0) {
+      await requireGh(io, ["api", "-X", "DELETE", `repos/${repo}/rulesets/${r.id}`], `could not remove retired v1 ruleset "${full.name ?? r.id}"`);
+      io.print(`agent-gh: removed retired v1 ruleset "${full.name ?? r.id}"`);
+    } else {
+      const body = {
+        name: full.name,
+        target: full.target,
+        enforcement: full.enforcement,
+        ...(full.conditions !== undefined ? { conditions: full.conditions } : {}),
+        ...(full.bypass_actors !== undefined ? { bypass_actors: full.bypass_actors } : {}),
+        rules: nextRules,
+      };
+      await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/rulesets/${r.id}`, "--input", "-"], `could not clean v1 checks from ruleset "${full.name ?? r.id}"`, { stdin: JSON.stringify(body) });
+      io.print(`agent-gh: removed retired v1 status checks from ruleset "${full.name ?? r.id}"`);
+    }
+  }
+
+  if (repoData.default_branch) {
+    const branchPath = `repos/${repo}/branches/${encodeURIComponent(repoData.default_branch)}/protection/required_status_checks`;
+    const prot = await io.gh(["api", branchPath]);
+    if (prot.code !== 0) {
+      if (!/\b404\b/.test(prot.stderr)) throw new Error(`could not read ${repoData.default_branch} branch protection: ${prot.stderr.trim() || `gh exited with ${prot.code}`}`);
+    } else if (prot.stdout.trim()) {
+      const data = JSON.parse(prot.stdout) as { strict?: boolean; checks?: { context: string; app_id?: number | null }[]; contexts?: string[] };
+      const checks: { context: string; app_id?: number | null }[] = Array.isArray(data.checks) ? data.checks : (data.contexts ?? []).map((context) => ({ context }));
+      const kept = checks.filter((c) => !V1_STATUS_CHECKS.has(c.context));
+      if (kept.length < checks.length) {
+        if (kept.length === 0) {
+          await requireGh(io, ["api", "-X", "DELETE", branchPath], "could not remove retired v1 branch protection checks");
+        } else {
+          const payload = { strict: Boolean(data.strict), checks: kept.map((c) => ({ context: c.context, ...(c.app_id != null ? { app_id: c.app_id } : {}) })) };
+          await requireGh(io, ["api", "-X", "PATCH", branchPath, "--input", "-"], "could not update branch protection checks", { stdin: JSON.stringify(payload) });
+        }
+        io.print(`agent-gh: removed retired v1 status checks from ${repoData.default_branch} branch protection`);
+      }
+    }
+  }
+
   await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/immutable-releases`], `could not enable immutable releases on ${repo}`);
   io.print("agent-gh: enabled immutable releases");
 
   // 2. Grant Write access last, auto-accept when default gh is the bot, and verify strict Write permission.
   const inviteOut = await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/collaborators/${bot}`, "-f", "permission=push"], `could not invite ${bot} to ${repo}`);
-  const createdInv = inviteOut.trim() ? (JSON.parse(inviteOut) as { id?: number }) : undefined;
+  const createdInv = inviteOut.trim() ? (JSON.parse(inviteOut) as { id?: number; permissions?: string }) : undefined;
   let invited = typeof createdInv?.id === "number";
 
-  if (canAccept) {
+  const acceptInvite = async (inv: { id: number; permissions?: string }, botEnv: Env) => {
+    if (inv.permissions !== "write") {
+      await requireGh(io, ["api", "-X", "PATCH", `repos/${repo}/invitations/${inv.id}`, "-f", "permissions=write"], `could not set write permission on invite ${inv.id}`);
+    }
+    await requireGh(io, ["api", "-X", "PATCH", `user/repository_invitations/${inv.id}`], `could not accept invite ${inv.id}`, { env: botEnv });
+    invited = false;
+  };
+
+  if (canAccept && bEnv) {
     if (typeof createdInv?.id === "number") {
-      await requireGh(io, ["api", "-X", "PATCH", `user/repository_invitations/${createdInv.id}`], `could not accept invite ${createdInv.id}`, { env: bEnv });
-      invited = false;
+      await acceptInvite({ id: createdInv.id, ...(createdInv.permissions !== undefined ? { permissions: createdInv.permissions } : {}) }, bEnv);
     } else {
       const invs = flattenPages(
         await requireGh(io, ["api", "--paginate", "--slurp", "user/repository_invitations"], "could not list bot invitations", { env: bEnv }),
-      ) as { id?: number; repository?: { full_name?: string } }[];
+      ) as { id?: number; permissions?: string; repository?: { full_name?: string } }[];
       for (const inv of invs) {
         if (typeof inv.id === "number" && inv.repository?.full_name?.toLowerCase() === repo.toLowerCase()) {
-          await requireGh(io, ["api", "-X", "PATCH", `user/repository_invitations/${inv.id}`], `could not accept invite ${inv.id}`, { env: bEnv });
-          invited = false;
+          await acceptInvite({ id: inv.id, ...(inv.permissions !== undefined ? { permissions: inv.permissions } : {}) }, bEnv);
         }
       }
     }
   } else if (!invited) {
     const pending = flattenPages(
       await requireGh(io, ["api", "--paginate", "--slurp", `repos/${repo}/invitations`], `could not list invitations on ${repo}`),
-    ) as { invitee?: { login?: string } }[];
-    invited = pending.some((p) => p.invitee?.login?.toLowerCase() === bot.toLowerCase());
+    ) as { id?: number; permissions?: string; invitee?: { login?: string } }[];
+    for (const p of pending) {
+      if (p.invitee?.login?.toLowerCase() === bot.toLowerCase()) {
+        if (typeof p.id === "number" && p.permissions !== "write") {
+          await requireGh(io, ["api", "-X", "PATCH", `repos/${repo}/invitations/${p.id}`, "-f", "permissions=write"], `could not set write permission on invite ${p.id}`);
+        }
+        invited = true;
+      }
+    }
   }
 
   if (invited) {
