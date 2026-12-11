@@ -103,7 +103,7 @@ export const authorsFromCommits = (log: string): string[] => {
     const [models = "", harnesses = ""] = entry.split("\x1d");
     const byModel = models.split("\x1f").map((s) => familyOfModel(s)).find(Boolean);
     const h = harnesses.split("\x1f").map((s) => s.trim().toLowerCase()).find(Boolean);
-    const fam = byModel ?? (h === "claude" || h === "codex" ? h : undefined);
+    const fam = byModel ?? (h === "claude" || h === "codex" ? h : h === "agy" ? "gemini" : undefined);
     if (fam) seen.add(fam);
   }
   return [...seen];
@@ -127,6 +127,7 @@ export const reviewerCommand = (reviewer: Reviewer, effort: Effort, outFile: str
       "claude", "-p", "--model", reviewer.model, "--effort", effort,
       "--restricted", "--tools", "Read,Grep,Glob,Bash",
       "--allowedTools", "Bash(git diff:*),Bash(git log:*),Bash(git show:*)",
+      "--disallowedTools", "Bash(*--output*)",
       "--permission-mode", "dontAsk", "--no-session-persistence",
     ],
     stdin: prompt,
@@ -335,10 +336,12 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   let baseBranch: string | undefined;
   if (!baseRef) {
     if (pr?.base) {
-      const target = pr.repo ? `https://github.com/${pr.repo}.git` : "origin";
-      const fetched = (await io.git(["fetch", "-q", target, `refs/heads/${pr.base}`])) !== undefined
-        || (target !== "origin" && (await io.git(["fetch", "-q", "origin", `refs/heads/${pr.base}`])) !== undefined);
-      if (!fetched) throw new Error(`could not fetch ${pr.base} from ${target}`);
+      const targets = pr.repo ? [`https://github.com/${pr.repo}.git`, `git@github.com:${pr.repo}.git`] : ["origin"];
+      let fetched = false;
+      for (const target of targets) {
+        if ((await io.git(["fetch", "-q", target, `refs/heads/${pr.base}`])) !== undefined) { fetched = true; break; }
+      }
+      if (!fetched) throw new Error(`could not fetch ${pr.base} from ${targets[0]}`);
       baseRef = await io.git(["rev-parse", "FETCH_HEAD"]);
       if (!baseRef) throw new Error(`could not resolve fetched ${pr.base}`);
       baseBranch = pr.base;
@@ -354,8 +357,8 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
 
   const baseCommit = await io.git(["rev-parse", `${baseRef}^{commit}`]);
   if (!baseCommit) throw new Error(`could not resolve base ref ${baseRef}`);
-  const mergeBase = await io.git(["merge-base", "HEAD", baseCommit]);
-  if (!mergeBase) throw new Error(`HEAD shares no history with ${baseRef}`);
+  const mergeBase = await io.git(["merge-base", head, baseCommit]);
+  if (!mergeBase) throw new Error(`${head.slice(0, 8)} shares no history with ${baseRef}`);
 
   // Read config strictly from immutable trusted baseCommit (never untrusted HEAD or mutable FETCH_HEAD).
   const cfgText = await io.git(["show", `${baseCommit}:${CONFIG_PATH}`]);

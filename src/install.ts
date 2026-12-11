@@ -120,7 +120,13 @@ const cleanupV1 = (deps: Deps): string[] => {
   for (const f of RC_FILES) {
     const p = join(deps.home, f);
     if (!hasBlock(p, RC_BEGIN, RC_END)) continue;
-    writeFileSync(p, stripBlock(readFileSync(p, "utf8"), RC_BEGIN, RC_END));
+    const before = readFileSync(p, "utf8");
+    const stripped = stripBlock(before, RC_BEGIN, RC_END);
+    const keepLocalBin = before.includes(".local/bin") && !stripped.includes(".local/bin");
+    const next = keepLocalBin
+      ? `${stripped ? `${stripped.replace(/\n+$/, "")}\n\n` : ""}export PATH="$HOME/.local/bin:$PATH"\n`
+      : stripped;
+    writeFileSync(p, next);
     removed.push(`${f} PATH block`);
   }
 
@@ -129,11 +135,22 @@ const cleanupV1 = (deps: Deps): string[] => {
     removed.push("global hook.agent-gh-push");
   }
 
-  const hadCred = gitAll(deps.env, "credential.https://github.com.helper").some((v) => v.includes("agent-gh") && v.includes("credential"));
+  const v1Creds = gitAll(deps.env, "credential.https://github.com.helper").filter((v) => v.includes("agent-gh") && v.includes("credential"));
+  const hadCred = v1Creds.length > 0;
   if (hadCred) {
-    run(["git", "config", "--global", "--unset-all", "credential.https://github.com.helper"], deps.env);
-    run(["git", "config", "--global", "--unset-all", "credential.https://github.com.useHttpPath"], deps.env);
-    removed.push("git credential.https://github.com (run `gh auth setup-git` if you push over HTTPS)");
+    for (const v of new Set(v1Creds)) {
+      run(["git", "config", "--global", "--fixed-value", "--unset-all", "credential.https://github.com.helper", v], deps.env);
+    }
+    const kept = gitAll(deps.env, "credential.https://github.com.helper").filter((v) => v !== "");
+    if (kept.length === 0) {
+      run(["git", "config", "--global", "--unset-all", "credential.https://github.com.helper"], deps.env);
+      run(["git", "config", "--global", "--unset-all", "credential.https://github.com.useHttpPath"], deps.env);
+    } else {
+      run(["git", "config", "--global", "--fixed-value", "--unset-all", "credential.https://github.com.helper", ""], deps.env);
+    }
+    removed.push(kept.length === 0
+      ? "git credential.https://github.com (run `gh auth setup-git` if you push over HTTPS)"
+      : "git credential.https://github.com agent-gh helper");
   }
 
   const hadPush = gitAll(deps.env, `${PUSH_SECTION}.pushInsteadOf`).length > 0;

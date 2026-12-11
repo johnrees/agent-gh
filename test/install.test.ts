@@ -74,3 +74,23 @@ test("install removes all retired v1 wiring while preserving user config, and do
   expect(postLogs.join("\n")).not.toContain("v1 cleanup");
   expect(postLogs.join("\n")).toContain("ok   git author:");
 });
+
+test("install preserves coexisting GitHub credential helpers and ~/.local/bin PATH from v1 rc block", () => {
+  const home = mkdtempSync(join(tmpdir(), "agent-gh-inst2-"));
+  const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (args: string[]) => Bun.spawnSync(["git", ...args], { env, stdout: "pipe", stderr: "pipe" });
+
+  git(["config", "--global", "--add", "credential.https://github.com.helper", ""]);
+  git(["config", "--global", "--add", "credential.https://github.com.helper", "!agent-gh credential"]);
+  git(["config", "--global", "--add", "credential.https://github.com.helper", "!/opt/homebrew/bin/gh auth git-credential"]);
+  git(["config", "--global", "credential.https://github.com.useHttpPath", "true"]);
+  writeFileSync(
+    join(home, ".zshrc"),
+    'export KEEP=1\n\n# >>> agent-gh >>>\nexport PATH="$HOME/.local/share/agent-gh/shims:$HOME/.local/bin:$PATH"\n# <<< agent-gh <<<\n',
+  );
+
+  expect(install({ home, agentGh: "/usr/local/bin/agent-gh", env, print: () => {} })).toBe(0);
+  expect(git(["config", "--global", "--get-all", "credential.https://github.com.helper"]).stdout.toString().trim()).toBe("!/opt/homebrew/bin/gh auth git-credential");
+  expect(git(["config", "--global", "--get", "credential.https://github.com.useHttpPath"]).stdout.toString().trim()).toBe("true");
+  expect(readFileSync(join(home, ".zshrc"), "utf8")).toBe('export KEEP=1\n\nexport PATH="$HOME/.local/bin:$PATH"\n');
+});

@@ -59,6 +59,10 @@ else
   say "installed $("$BIN/agent-gh" --version) at $BIN/agent-gh"
 fi
 
+case ":$PATH:" in
+  *":$BIN:"*) ;;
+  *) say "note: add $BIN to your PATH (e.g. export PATH=\"\$HOME/.local/bin:\$PATH\") so new shells find agent-gh" ;;
+esac
 export PATH="$BIN:$PATH"
 "$BIN/agent-gh" install
 "$BIN/agent-gh" doctor

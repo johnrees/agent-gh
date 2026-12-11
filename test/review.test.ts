@@ -58,6 +58,7 @@ test("pickReviewer, authorsFromCommits, and parseVerdict", () => {
   expect(pickReviewer(DEFAULT_CONFIG, undefined, undefined, (f) => f === "claude")).toEqual({ family: "claude", model: "claude-opus-5-5" });
   expect(pickReviewer(DEFAULT_CONFIG, "claude", "codex", () => true, "gpt-6.2-sol")).toEqual({ family: "codex", model: "gpt-6.2-sol" });
   expect(authorsFromCommits("gemini-4-neon\x1dagy\x1e")).toEqual(["gemini"]);
+  expect(authorsFromCommits("\x1dagy\x1e")).toEqual(["gemini"]);
   expect(authorsFromCommits("gemini-4-neon\x1dagy\x1eclaude-opus-5-5\x1dclaude\x1e")).toEqual(["gemini", "claude"]);
   expect(parseVerdict("VERDICT: approve\n\nNo defects found.")).toBe("approve");
   expect(parseVerdict("VERDICT: changes_requested\n- P1 bug")).toBe("changes_requested");
@@ -69,6 +70,7 @@ test("reviewerCommand is strictly read-only for codex, claude, and hardened agy 
   expect(reviewerCommand({ family: "codex", model: "gpt-6.2-sol" }, "high", "out.md", "p").command).toContain('sandbox_mode="read-only"');
   const claude = reviewerCommand({ family: "claude", model: "claude-opus-5-5" }, "high", "out.md", "p");
   expect(claude.command[claude.command.indexOf("--allowedTools") + 1]).toBe("Bash(git diff:*),Bash(git log:*),Bash(git show:*)");
+  expect(claude.command[claude.command.indexOf("--disallowedTools") + 1]).toBe("Bash(*--output*)");
   const gemini = reviewerCommand({ family: "gemini", model: "gemini-4-neon" }, "xhigh", "out.md", "p");
   expect(gemini.command).not.toContain("--agent");
   expect(gemini.command[gemini.command.indexOf("--settings") + 1]).toBe(
@@ -175,7 +177,7 @@ test("review runs checks, posts via gh pr review, ignores untrusted HEAD config,
   expect(temps.every((d) => !existsSync(d))).toBe(true);
 });
 
-test("review falls back to origin when HTTPS fetch fails and pins FETCH_HEAD to a SHA before reading config", async () => {
+test("review falls back to SSH on pr.repo (never origin), pins FETCH_HEAD, and uses captured head SHA for merge-base", async () => {
   const repo = makeRepo();
   const base = repo.commit("a.txt", "one\n", "base");
   repo.gitSync(["checkout", "-q", "-b", "feat"]);
@@ -186,7 +188,7 @@ test("review falls back to origin when HTTPS fetch fails and pins FETCH_HEAD to 
     env: {},
     git: async (args) => {
       (gitCalls as string[][]).push([...args]);
-      if (args[0] === "fetch") return args[2] === "origin" ? "" : undefined;
+      if (args[0] === "fetch") return args[2] === "git@github.com:johnrees/private.git" ? "" : undefined;
       if (args[0] === "rev-parse" && args[1] === "FETCH_HEAD") return base;
       return repo.git(args);
     },
@@ -209,7 +211,9 @@ test("review falls back to origin when HTTPS fetch fails and pins FETCH_HEAD to 
 
   expect(await review(io, { post: false })).toBe(0);
   const fetches = gitCalls.filter((c) => c[0] === "fetch");
-  expect(fetches.map((c) => c[2])).toEqual(["https://github.com/johnrees/private.git", "origin"]);
+  expect(fetches.map((c) => c[2])).toEqual(["https://github.com/johnrees/private.git", "git@github.com:johnrees/private.git"]);
+  const mergeBases = gitCalls.filter((c) => c[0] === "merge-base");
+  expect(mergeBases).toEqual([["merge-base", head, base]]);
   const shows = gitCalls.filter((c) => c[0] === "show");
   expect(shows).toEqual([["show", `${base}:.github/agent-review.json`]]);
 });
