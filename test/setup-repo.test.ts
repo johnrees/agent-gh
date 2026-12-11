@@ -82,6 +82,25 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
           stderr: "",
         };
       }
+      if (!isBot && key === "api repos/johnrees/old/rulesets/10") {
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            id: 10,
+            name: "agent-gh: default branch",
+            target: "branch",
+            enforcement: "active",
+            rules: [
+              { type: "required_status_checks", parameters: { required_status_checks: [{ context: "ci" }, { context: "agent-review" }] } },
+              { type: "pull_request", parameters: { required_approving_review_count: 2, require_code_owner_review: true, require_last_push_approval: true, dismiss_stale_reviews_on_push: false, required_review_thread_resolution: false } },
+            ],
+          }),
+          stderr: "",
+        };
+      }
+      if (!isBot && key === "api repos/johnrees/old/rulesets/11") {
+        return { code: 0, stdout: JSON.stringify({ id: 11, name: "agent-gh: release tags", target: "tag", enforcement: "active", rules: [{ type: "creation" }] }), stderr: "" };
+      }
       if (!isBot && key === "api repos/johnrees/old/rulesets/20") {
         return { code: 0, stdout: JSON.stringify({ id: 20, name: "old v1 only", target: "branch", enforcement: "active", rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "agent-review" }, { context: "agent-hold" }] } }] }), stderr: "" };
       }
@@ -89,10 +108,11 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
         return { code: 0, stdout: JSON.stringify({ id: 21, name: "ci + v1", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, rules: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "check" }, { context: "agent-threads" }] } }] }), stderr: "" };
       }
       if (!isBot && key === "api -X DELETE repos/johnrees/old/rulesets/20") { actions.push("delete-ruleset:20"); return { code: 0, stdout: "", stderr: "" }; }
+      if (!isBot && key === "api -X PUT repos/johnrees/old/rulesets/10 --input -") { actions.push(`put-ruleset:10:${opts?.stdin}`); return { code: 0, stdout: "{}", stderr: "" }; }
+      if (!isBot && key === "api -X PUT repos/johnrees/old/rulesets/11 --input -") { actions.push(`put-ruleset:11:${opts?.stdin}`); return { code: 0, stdout: "{}", stderr: "" }; }
       if (!isBot && key === "api -X PUT repos/johnrees/old/rulesets/21 --input -") { actions.push(`put-ruleset:21:${opts?.stdin}`); return { code: 0, stdout: "{}", stderr: "" }; }
-      if (!isBot && args[2] === "PUT" && (args[3] === "repos/johnrees/old/rulesets/10" || args[3] === "repos/johnrees/old/rulesets/11")) return { code: 0, stdout: "{}", stderr: "" };
       if (!isBot && key === "api repos/johnrees/old/branches/main/protection/required_status_checks") {
-        return { code: 0, stdout: JSON.stringify({ strict: true, checks: [{ context: "CI", app_id: 15368 }, { context: "agent-review", app_id: null }] }), stderr: "" };
+        return { code: 0, stdout: JSON.stringify({ strict: true, checks: [{ context: "CI", app_id: 15368 }, { context: "custom-any", app_id: null }, { context: "agent-review", app_id: null }] }), stderr: "" };
       }
       if (!isBot && key === "api -X PATCH repos/johnrees/old/branches/main/protection/required_status_checks --input -") {
         actions.push(`patch-classic:${opts?.stdin}`);
@@ -109,8 +129,21 @@ test("setupRepo migrates existing v1 repos (strips retired checks from rulesets 
 
   expect(await setupRepo(io, { repo: "johnrees/old" })).toBe(0);
   expect(actions).toContain("delete-ruleset:20");
+  const put10 = JSON.parse(actions.find((a) => a.startsWith("put-ruleset:10:"))?.slice("put-ruleset:10:".length) ?? "{}") as {
+    rules: { type: string; parameters?: Record<string, unknown> }[];
+  };
+  // Preserves admin-added CI check, 2 approvals, CODEOWNERS, last-push approval; enforces squash + stale dismissal + strips v1 agent-review.
+  expect(put10.rules.find((r) => r.type === "required_status_checks")?.parameters?.required_status_checks).toEqual([{ context: "ci" }]);
+  expect(put10.rules.find((r) => r.type === "pull_request")?.parameters).toEqual({
+    required_approving_review_count: 2,
+    require_code_owner_review: true,
+    require_last_push_approval: true,
+    dismiss_stale_reviews_on_push: true,
+    required_review_thread_resolution: true,
+    allowed_merge_methods: ["squash"],
+  });
   expect(actions.some((a) => a.startsWith("put-ruleset:21:") && a.includes('"context":"check"') && !a.includes("agent-threads"))).toBe(true);
-  expect(actions).toContain('patch-classic:{"strict":true,"checks":[{"context":"CI","app_id":15368}]}');
+  expect(actions).toContain('patch-classic:{"strict":true,"checks":[{"context":"CI","app_id":15368},{"context":"custom-any","app_id":-1}]}');
   // Invite 77 had admin permissions — must be downgraded to write BEFORE bot accepts it.
   expect(actions.indexOf("downgrade:77")).toBeGreaterThan(-1);
   expect(actions.indexOf("accept:77")).toBeGreaterThan(actions.indexOf("downgrade:77"));

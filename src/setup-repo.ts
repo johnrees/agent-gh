@@ -87,6 +87,75 @@ export const defaultSetupRepoIo = (env: Env): SetupRepoIo => ({
   print: (l) => console.error(l),
 });
 
+type RuleObj = { readonly type?: string; readonly parameters?: Record<string, unknown> };
+type BypassActor = { readonly actor_id?: number; readonly actor_type?: string; readonly bypass_mode?: string };
+type FullRuleset = {
+  readonly id?: number;
+  readonly name?: string;
+  readonly target?: string;
+  readonly enforcement?: string;
+  readonly conditions?: unknown;
+  readonly bypass_actors?: readonly BypassActor[];
+  readonly rules?: readonly RuleObj[];
+};
+
+const stripV1Checks = (rules: readonly RuleObj[]): { readonly rules: RuleObj[]; readonly changed: boolean } => {
+  let changed = false;
+  const next = rules.flatMap((rule): RuleObj[] => {
+    const req = rule.type === "required_status_checks" ? rule.parameters?.required_status_checks : undefined;
+    if (!Array.isArray(req)) return [rule];
+    const kept = (req as { context?: string }[]).filter((c) => !V1_STATUS_CHECKS.has(c.context ?? ""));
+    if (kept.length === req.length) return [rule];
+    changed = true;
+    return kept.length > 0 ? [{ ...rule, parameters: { ...rule.parameters, required_status_checks: kept } }] : [];
+  });
+  return { rules: next, changed };
+};
+
+const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) => {
+  const cleaned = stripV1Checks(cur.rules ?? []).rules;
+  const byType = new Map<string, RuleObj>();
+  const merged: RuleObj[] = [];
+  for (const r of cleaned) {
+    if (r.type) byType.set(r.type, r);
+    merged.push(r);
+  }
+  for (const want of spec.rules) {
+    const prev = byType.get(want.type);
+    if (!prev) {
+      merged.push(want);
+    } else if (want.type === "pull_request") {
+      const p = prev.parameters ?? {};
+      const nextRule: RuleObj = {
+        ...prev,
+        type: "pull_request",
+        parameters: {
+          ...p,
+          required_approving_review_count: Math.max(1, Number(p.required_approving_review_count ?? 0) || 0),
+          dismiss_stale_reviews_on_push: true,
+          require_code_owner_review: Boolean(p.require_code_owner_review),
+          require_last_push_approval: Boolean(p.require_last_push_approval),
+          required_review_thread_resolution: true,
+          allowed_merge_methods: ["squash"],
+        },
+      };
+      merged[merged.indexOf(prev)] = nextRule;
+    }
+  }
+  const actors = [...(cur.bypass_actors ?? [])];
+  if (!actors.some((a) => a.actor_type === "RepositoryRole" && a.actor_id === 5)) {
+    actors.push(...spec.bypass_actors);
+  }
+  return {
+    name: spec.name,
+    target: spec.target,
+    enforcement: spec.enforcement,
+    conditions: spec.conditions,
+    bypass_actors: actors,
+    rules: merged,
+  };
+};
+
 const requireGh = async (io: SetupRepoIo, args: readonly string[], label: string, opts?: { readonly stdin?: string; readonly env?: Env }): Promise<string> => {
   const r = await io.gh(args, opts);
   if (r.code !== 0) throw new Error(`${label}: ${r.stderr.trim() || `gh exited with ${r.code}`}`);
@@ -143,7 +212,9 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
     const id = matches[0]?.id;
     if (id !== undefined) {
       managedIds.add(id);
-      await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/rulesets/${id}`, "--input", "-"], `could not update ruleset "${spec.name}"`, { stdin: JSON.stringify(spec) });
+      const cur = JSON.parse(await requireGh(io, ["api", `repos/${repo}/rulesets/${id}`], `could not read ruleset "${spec.name}"`)) as FullRuleset;
+      const body = mergeManagedRuleset(cur, spec);
+      await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/rulesets/${id}`, "--input", "-"], `could not update ruleset "${spec.name}"`, { stdin: JSON.stringify(body) });
       io.print(`agent-gh: updated ruleset "${spec.name}"`);
     } else {
       await requireGh(io, ["api", "-X", "POST", `repos/${repo}/rulesets`, "--input", "-"], `could not create ruleset "${spec.name}"`, { stdin: JSON.stringify(spec) });
@@ -154,18 +225,8 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
   // Strip retired v1 status checks (`agent-review`, `agent-threads`, `agent-hold`) from any pre-existing rulesets or classic protection.
   for (const r of existing) {
     if (typeof r.id !== "number" || managedIds.has(r.id) || r.target !== "branch") continue;
-    const full = JSON.parse(await requireGh(io, ["api", `repos/${repo}/rulesets/${r.id}`], `could not read ruleset ${r.id}`)) as {
-      name?: string; target?: string; enforcement?: string; conditions?: unknown; bypass_actors?: unknown;
-      rules?: { type?: string; parameters?: { required_status_checks?: { context?: string }[]; [k: string]: unknown } }[];
-    };
-    let changed = false;
-    const nextRules = (full.rules ?? []).flatMap((rule) => {
-      if (rule.type !== "required_status_checks" || !Array.isArray(rule.parameters?.required_status_checks)) return [rule];
-      const kept = rule.parameters.required_status_checks.filter((c) => !V1_STATUS_CHECKS.has(c.context ?? ""));
-      if (kept.length === rule.parameters.required_status_checks.length) return [rule];
-      changed = true;
-      return kept.length > 0 ? [{ ...rule, parameters: { ...rule.parameters, required_status_checks: kept } }] : [];
-    });
+    const full = JSON.parse(await requireGh(io, ["api", `repos/${repo}/rulesets/${r.id}`], `could not read ruleset ${r.id}`)) as FullRuleset;
+    const { rules: nextRules, changed } = stripV1Checks(full.rules ?? []);
     if (!changed) continue;
     if (nextRules.length === 0) {
       await requireGh(io, ["api", "-X", "DELETE", `repos/${repo}/rulesets/${r.id}`], `could not remove retired v1 ruleset "${full.name ?? r.id}"`);
@@ -197,7 +258,7 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
         if (kept.length === 0) {
           await requireGh(io, ["api", "-X", "DELETE", branchPath], "could not remove retired v1 branch protection checks");
         } else {
-          const payload = { strict: Boolean(data.strict), checks: kept.map((c) => ({ context: c.context, ...(c.app_id != null ? { app_id: c.app_id } : {}) })) };
+          const payload = { strict: Boolean(data.strict), checks: kept.map((c) => ({ context: c.context, app_id: c.app_id ?? -1 })) };
           await requireGh(io, ["api", "-X", "PATCH", branchPath, "--input", "-"], "could not update branch protection checks", { stdin: JSON.stringify(payload) });
         }
         io.print(`agent-gh: removed retired v1 status checks from ${repoData.default_branch} branch protection`);
