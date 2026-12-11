@@ -6,7 +6,7 @@ export type SetupRepoIo = {
   readonly gh: (args: readonly string[], opts?: { readonly stdin?: string; readonly env?: Env }) => Promise<GhResult>;
   readonly print: (line: string) => void;
 };
-export type SetupRepoOptions = { readonly repo?: string; readonly bot?: string };
+export type SetupRepoOptions = { readonly repo?: string; readonly bot?: string; readonly approvals?: number };
 
 const USER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const isValidRepo = (r: string): boolean => {
@@ -20,6 +20,7 @@ export const REPO_SETTINGS = {
   allow_squash_merge: true,
   allow_merge_commit: false,
   allow_rebase_merge: false,
+  delete_branch_on_merge: true,
 } as const;
 
 export const RULESETS = [
@@ -35,7 +36,7 @@ export const RULESETS = [
       {
         type: "pull_request",
         parameters: {
-          required_approving_review_count: 1,
+          required_approving_review_count: 0,
           dismiss_stale_reviews_on_push: true,
           require_code_owner_review: false,
           require_last_push_approval: false,
@@ -113,7 +114,7 @@ const stripV1Checks = (rules: readonly RuleObj[]): { readonly rules: RuleObj[]; 
   return { rules: next, changed };
 };
 
-const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) => {
+const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number], approvals: number) => {
   const cleaned = stripV1Checks(cur.rules ?? []).rules;
   const byType = new Map<string, RuleObj>();
   const merged: RuleObj[] = [];
@@ -124,7 +125,7 @@ const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) 
   for (const want of spec.rules) {
     const prev = byType.get(want.type);
     if (!prev) {
-      merged.push(want);
+      merged.push(want.type === "pull_request" ? { ...want, parameters: { ...want.parameters, required_approving_review_count: approvals } } : want);
     } else if (want.type === "pull_request") {
       const p = prev.parameters ?? {};
       const nextRule: RuleObj = {
@@ -132,7 +133,7 @@ const mergeManagedRuleset = (cur: FullRuleset, spec: (typeof RULESETS)[number]) 
         type: "pull_request",
         parameters: {
           ...p,
-          required_approving_review_count: Math.max(1, Number(p.required_approving_review_count ?? 0) || 0),
+          required_approving_review_count: approvals,
           dismiss_stale_reviews_on_push: true,
           require_code_owner_review: Boolean(p.require_code_owner_review),
           require_last_push_approval: Boolean(p.require_last_push_approval),
@@ -181,6 +182,11 @@ const requireGh = async (io: SetupRepoIo, args: readonly string[], label: string
  * then invites the bot collaborator (Write) and auto-accepts if default `gh` is logged in as the bot.
  */
 export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {}): Promise<number> => {
+  const approvals = options.approvals ?? 0;
+  if (!Number.isSafeInteger(approvals) || approvals < 0 || approvals > 10) {
+    throw new Error(`--approvals must be an integer from 0 to 10 (got ${options.approvals})`);
+  }
+
   let repo: string;
   if (options.repo !== undefined) {
     repo = options.repo.trim();
@@ -212,7 +218,7 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
 
   // 1. Protect first (repo merge settings, rulesets, v1 check cleanup, immutable releases) before granting write access.
   await requireGh(io, ["api", "-X", "PATCH", `repos/${repo}`, "--input", "-"], `could not update merge settings on ${repo}`, { stdin: JSON.stringify(REPO_SETTINGS) });
-  io.print("agent-gh: configured squash-only PRs and auto-merge");
+  io.print("agent-gh: configured squash-only PRs, auto-merge, and delete branch on merge");
 
   const existing = flattenPages(
     await requireGh(io, ["api", "--paginate", "--slurp", `repos/${repo}/rulesets?includes_parents=false`], `could not list rulesets on ${repo}`),
@@ -226,11 +232,12 @@ export const setupRepo = async (io: SetupRepoIo, options: SetupRepoOptions = {})
     if (id !== undefined) {
       managedIds.add(id);
       const cur = JSON.parse(await requireGh(io, ["api", `repos/${repo}/rulesets/${id}`], `could not read ruleset "${spec.name}"`)) as FullRuleset;
-      const body = mergeManagedRuleset(cur, spec);
+      const body = mergeManagedRuleset(cur, spec, approvals);
       await requireGh(io, ["api", "-X", "PUT", `repos/${repo}/rulesets/${id}`, "--input", "-"], `could not update ruleset "${spec.name}"`, { stdin: JSON.stringify(body) });
       io.print(`agent-gh: updated ruleset "${spec.name}"`);
     } else {
-      await requireGh(io, ["api", "-X", "POST", `repos/${repo}/rulesets`, "--input", "-"], `could not create ruleset "${spec.name}"`, { stdin: JSON.stringify(spec) });
+      const body = approvals === 0 ? spec : mergeManagedRuleset({}, spec, approvals);
+      await requireGh(io, ["api", "-X", "POST", `repos/${repo}/rulesets`, "--input", "-"], `could not create ruleset "${spec.name}"`, { stdin: JSON.stringify(body) });
       io.print(`agent-gh: created ruleset "${spec.name}"`);
     }
   }

@@ -32,12 +32,12 @@ GitHub itself handles access control via a **bot collaborator account** and nati
 Run `agent-gh setup-repo` as the repo admin (e.g. via `GH_CONFIG_DIR=~/.config/gh-john` while default `gh` stays on the bot):
 
 ```sh
-GH_CONFIG_DIR=~/.config/gh-john agent-gh setup-repo [OWNER/REPO] [--bot USER]
+GH_CONFIG_DIR=~/.config/gh-john agent-gh setup-repo [OWNER/REPO] [--bot USER] [--approvals N]
 ```
 
 This idempotently configures new repos and migrates existing v1 repos (protecting the repo first and inviting the bot last):
-1. **Merge settings:** enables auto-merge and squash-only PRs (disables merge commits and rebase merges).
-2. **Branch ruleset (`~DEFAULT_BRANCH`):** requires a squash PR (1 approval, dismisses stale reviews on push, requires conversation resolution), blocks force-push/delete, with **Repository Admin** bypass. Also removes retired v1 required status checks (`agent-review`, `agent-threads`, `agent-hold`) from existing rulesets and classic branch protection while preserving other checks.
+1. **Merge settings:** enables auto-merge, squash-only PRs (disables merge commits and rebase merges), and automatic head-branch deletion on merge.
+2. **Branch ruleset (`~DEFAULT_BRANCH`):** requires a squash PR (0 approvals by default for autonomous orchestrator merges — pass `--approvals 1` if you want human sign-off; dismisses stale reviews on push; requires conversation resolution), blocks force-push/delete, with **Repository Admin** bypass. Also removes retired v1 required status checks (`agent-review`, `agent-threads`, `agent-hold`) from existing rulesets and classic branch protection while preserving other checks.
 3. **Tag ruleset (`v*`):** restricts create, update, and delete (with **Repository Admin** bypass) and enables **Immutable Releases**.
 4. **Collaborator:** invites the bot with Write access (never Admin), auto-accepting the invite when default `gh` is logged in as the bot.
 5. **(Optional)** Add `.github/agent-review.json` if you want repo-specific checks or reviewer models (`agent-gh review` works without it using defaults):
@@ -61,7 +61,7 @@ agent-gh sweep  [--base REF] [--reviewer F] [--model M] [--effort E]   (alias: r
 agent-gh commit-msg <file>
 agent-gh install
 agent-gh doctor
-agent-gh setup-repo [OWNER/REPO] [--bot USER]
+agent-gh setup-repo [OWNER/REPO] [--bot USER] [--approvals N]
 agent-gh --version
 ```
 
