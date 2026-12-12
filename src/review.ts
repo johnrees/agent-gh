@@ -375,7 +375,7 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   const mergeBase = await io.git(["merge-base", head, baseCommit]);
   if (!mergeBase) throw new Error(`${head.slice(0, 8)} shares no history with ${baseRef}`);
 
-  if (mergeBase === head || await io.git(["diff", "--no-ext-diff", "--no-textconv", "--name-only", mergeBase, head]) === "") {
+  if (mergeBase === head || await io.git(["diff", "--no-relative", "--no-ext-diff", "--no-textconv", "--name-only", mergeBase, head, "--"]) === "") {
     throw new Error("no committed changes to review; check --base or commit your changes first");
   }
 

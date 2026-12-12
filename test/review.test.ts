@@ -245,7 +245,7 @@ test("local reviews skip GitHub, strip API overrides and require account logins"
   const repo = makeRepo();
   const script = (bin: string, body: string) => writeFileSync(join(repo.dir, bin), `#!/bin/sh\nset -e\n${body}\n`, { mode: 0o755 });
   const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args], {
-    cwd: repo.dir,
+    cwd: join(repo.dir, ".github"),
     env: {
       HOME: repo.dir, PATH: `${repo.dir}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1",
       ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake", CODEX_API_KEY: "fake",
@@ -255,6 +255,7 @@ test("local reviews skip GitHub, strip API overrides and require account logins"
   try {
     mkdirSync(join(repo.dir, ".github"));
     writeFileSync(join(repo.dir, ".github/agent-review.json"), JSON.stringify({ checks: ['touch "$HOME/checked"'] }));
+    repo.gitSync(["config", "diff.relative", "true"]);
     repo.gitSync(["add", ".github"]);
     repo.commit("a.txt", "one\n", "base");
     repo.gitSync(["checkout", "-q", "-b", "feat"]);
