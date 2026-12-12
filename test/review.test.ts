@@ -157,8 +157,8 @@ test("review posts a commit-pinned comment, blocks --base when posting, ignores 
     out: (t) => { stdout += t; },
   };
 
-  await expect(review(io, { base: "main" })).rejects.toThrow("--base cannot be used when posting");
-  expect(await review(io)).toBe(0);
+  await expect(review(io, { base: "main", post: true })).rejects.toThrow("--base cannot be used when posting");
+  expect(await review(io, { post: true })).toBe(0);
   expect(ran[0]?.cmd[0]).toBe("codex");
   expect(posted).toHaveLength(1);
   const payload = JSON.parse(posted[0]?.body ?? "{}") as { commit_id?: string; event?: string; body?: string };
@@ -181,6 +181,11 @@ test("review posts a commit-pinned comment, blocks --base when posting, ignores 
   expect(ran[1]?.cmd[0]).toBe("agy");
   expect(ran[1]?.prepared).toContain(".agent-gh-review/diff.patch");
   expect(posted).toHaveLength(1);
+  const changedHead = { ...io, runReviewer: async (...args: Parameters<ReviewIo["runReviewer"]>) => {
+    repo.commit("a.txt", "new work", "concurrent commit");
+    return io.runReviewer(...args);
+  } };
+  await expect(review(changedHead)).rejects.toThrow("HEAD changed during review");
   expect(temps.every((d) => !existsSync(d))).toBe(true);
 });
 
@@ -217,7 +222,7 @@ test("review falls back to SSH on pr.repo (never origin), uses an isolated fetch
     out: () => {},
   };
 
-  expect(await review(io, { pr: 7, post: false })).toBe(0);
+  expect(await review(io, { pr: 7 })).toBe(0);
   const fetches = gitCalls.filter((c) => c[0] === "fetch");
   expect(fetches.map((c) => c[3])).toEqual(["https://github.com/johnrees/private.git", "git@github.com:johnrees/private.git"]);
   expect(fetches[0]?.[4]).toMatch(/^\+refs\/heads\/main:refs\/agent-gh\/base-/);
@@ -267,11 +272,15 @@ test("local reviews skip GitHub, strip API overrides and require account logins"
       esac`);
     expect(run("sweep").stdout.toString()).toBe("VERDICT: approve\n");
     expect(existsSync(join(repo.dir, "checked"))).toBe(false);
-    expect(run("review", "--no-post").exitCode).toBe(0);
+    expect(run("review").exitCode).toBe(0);
+    expect(run("sweep", "--post").exitCode).toBe(1);
+    expect(run("review", "--post", "--no-post").exitCode).toBe(1);
     expect(existsSync(join(repo.dir, "checked"))).toBe(true);
     script("claude", `echo '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}'`);
     expect(run("sweep").stderr.toString()).toContain("claude.ai login");
 
+    script("claude", "echo malformed");
+    expect(run("sweep").stderr.toString()).toContain("claude.ai login");
     script("codex", "echo 'Logged in using an API key' >&2");
     expect(run("sweep", "--reviewer", "codex").stderr.toString()).toContain("ChatGPT login");
     script("codex", `

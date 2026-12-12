@@ -8,8 +8,8 @@ import { defaultSetupRepoIo, setupRepo } from "./setup-repo.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `usage:
-  agent-gh sweep  [--base REF] [--reviewer F] [--model M] [--effort E]   (local commits only)
-  agent-gh review [--pr N] [--issue N] [--base REF] [--reviewer F] [--model M] [--effort E] [--no-checks] [--no-post]
+  agent-gh review [--base REF] [--reviewer F] [--model M] [--effort E] [--no-checks] [--pr N] [--issue N] [--post]
+  agent-gh sweep  [--base REF] [--reviewer F] [--model M] [--effort E]   (skip checks, never post)
   agent-gh commit-msg <file>
   agent-gh install
   agent-gh doctor
@@ -67,9 +67,10 @@ const main = async (argv: readonly string[]): Promise<number> => {
     const { values } = parseArgs({
       args, options: {
         pr: value, issue: value, base: value, reviewer: value, model: value, effort: value,
-        "no-post": flag, "no-checks": flag,
+        post: flag, "no-post": flag, "no-checks": flag,
       },
     });
+    if (values.post && (isSweep || values["no-post"])) throw new Error("--post conflicts with sweep or --no-post");
     const effort = values.effort as Effort | undefined;
     if (effort && !EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(", ")}`);
     const pr = num(values.pr);
@@ -81,7 +82,7 @@ const main = async (argv: readonly string[]): Promise<number> => {
       ...(values.reviewer ? { reviewer: values.reviewer } : {}),
       ...(values.model ? { model: values.model } : {}),
       ...(effort ? { effort } : {}),
-      post: !(isSweep || values["no-post"]),
+      post: values.post === true,
       checks: !(isSweep || values["no-checks"]),
     });
   }

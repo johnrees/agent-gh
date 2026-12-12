@@ -266,8 +266,9 @@ const checkLogin = async (bin: string, env: Env, cwd: string) => {
     }
   } else if (bin === "claude") {
     const r = await capture([bin, ...CLAUDE_FLAGS, "auth", "status", "--json"], env, cwd);
-    const auth = r.code === 0 && JSON.parse(r.stdout);
-    if (!auth?.loggedIn || auth.authMethod !== "claude.ai" || auth.apiProvider !== "firstParty") {
+    let auth: unknown;
+    try { auth = JSON.parse(r.stdout); } catch { /* unrecognized output is not proof of login */ }
+    if (r.code !== 0 || !isObj(auth) || auth.loggedIn !== true || auth.authMethod !== "claude.ai" || auth.apiProvider !== "firstParty") {
       throw new Error("Claude requires a claude.ai login; check `claude auth status`");
     }
   }
@@ -321,7 +322,7 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   if (!head) throw new Error("not in a git repository");
 
   let pr: { readonly number: number; readonly title: string; readonly body: string; readonly state: string; readonly base: string; readonly head: string; readonly repo?: string; readonly issueRef?: string } | undefined;
-  const local = options.post === false && options.pr === undefined;
+  const local = !options.post && options.pr === undefined;
   const prRes = local ? undefined : await io.gh(["pr", "view", ...(options.pr !== undefined ? [String(options.pr)] : []), "--json", "number,title,body,state,url,baseRefName,headRefOid,closingIssuesReferences"]);
   if (prRes?.code === 0 && prRes.stdout.trim()) {
     const d = JSON.parse(prRes.stdout) as Record<string, unknown>;
@@ -329,20 +330,16 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
     const repo = typeof d.url === "string" ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+/.exec(d.url)?.[1] : undefined;
     const issueRef = typeof issues[0]?.url === "string" ? issues[0].url : typeof issues[0]?.number === "number" ? String(issues[0].number) : undefined;
     pr = { number: Number(d.number), title: String(d.title ?? ""), body: String(d.body ?? ""), state: String(d.state ?? "OPEN"), base: String(d.baseRefName ?? ""), head: String(d.headRefOid ?? ""), ...(repo ? { repo } : {}), ...(issueRef ? { issueRef } : {}) };
-  } else if (options.pr !== undefined) {
-    throw new Error(`could not read PR #${options.pr}: ${prRes?.stderr.trim()}`);
+  } else if (prRes) {
+    const target = options.pr === undefined ? "the current PR" : `PR #${options.pr}`;
+    throw new Error(`could not read ${target}: ${prRes.stderr.trim()}`);
   }
 
-  if (options.post !== false && pr && pr.state !== "OPEN") {
-    if (options.pr !== undefined) throw new Error(`PR #${pr.number} is ${pr.state.toLowerCase()}; pass --no-post to review locally`);
-    pr = undefined;
-  }
-  const postPr = options.post !== false && pr && pr.state === "OPEN" ? pr : undefined;
-  if (postPr && postPr.head && postPr.head !== head) {
-    throw new Error(`HEAD (${head.slice(0, 8)}) is not PR #${postPr.number}'s pushed head (${postPr.head.slice(0, 8)}); push first or pass --no-post`);
-  }
-  if (postPr && options.base) {
-    throw new Error("--base cannot be used when posting a PR review; omit --base or pass --no-post");
+  const postPr = options.post ? pr : undefined;
+  if (postPr) {
+    if (postPr.state !== "OPEN") throw new Error(`PR #${postPr.number} is ${postPr.state.toLowerCase()}; omit --post to review locally`);
+    if (postPr.head !== head) throw new Error(`HEAD (${head.slice(0, 8)}) is not PR #${postPr.number}'s pushed head; omit --post to review locally`);
+    if (options.base) throw new Error("--base cannot be used when posting a PR review");
   }
 
   let baseRef = options.base;
@@ -438,6 +435,8 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
     return (reviewer.family === "codex" ? io.readFile(outFile) : res.stdout).trim();
   }, cloneBase);
 
+  io.out(`${body}\n`);
+  if (await io.git(["rev-parse", "HEAD"]) !== head) throw new Error("HEAD changed during review; review the new commit before pushing");
   const verdict = parseVerdict(body);
   if (postPr) {
     const header = `**${verdict === "approve" ? "Approved" : "Changes requested"}** by \`${reviewer.model}\` (${reviewer.family}, ${effort}) on \`${head.slice(0, 8)}\` — checks ${checksNote}.\n\n`;
@@ -452,6 +451,5 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
     io.print(`agent-gh: posted ${verdict} on PR #${postPr.number}`);
   }
 
-  io.out(`${body}\n`);
   return checksOk && verdict === "approve" ? 0 : 1;
 };
