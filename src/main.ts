@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { homedir } from "node:os";
+import { parseArgs } from "node:util";
 import { commitMsg } from "./commit-msg.ts";
 import { doctor, install } from "./install.ts";
 import { defaultReviewIo, EFFORTS, type Effort, review } from "./review.ts";
@@ -7,27 +8,16 @@ import { defaultSetupRepoIo, setupRepo } from "./setup-repo.ts";
 import { VERSION } from "./version.ts";
 
 const USAGE = `usage:
+  agent-gh sweep  [--base REF] [--reviewer F] [--model M] [--effort E]   (local commits only)
   agent-gh review [--pr N] [--issue N] [--base REF] [--reviewer F] [--model M] [--effort E] [--no-checks] [--no-post]
-  agent-gh sweep  [--base REF] [--reviewer F] [--model M] [--effort E]   (alias: review --no-checks --no-post)
   agent-gh commit-msg <file>
   agent-gh install
   agent-gh doctor
   agent-gh setup-repo [OWNER/REPO] [--bot USER] [--approvals N]
   agent-gh --version`;
 
-const parseArgs = (args: readonly string[]) => {
-  const val: Record<string, string> = {};
-  const flags = new Set<string>();
-  const takesValue = new Set(["--pr", "--issue", "--base", "--reviewer", "--model", "--effort"]);
-  const bools = new Set(["--no-post", "--no-checks"]);
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i] as string;
-    if (bools.has(a)) { flags.add(a); continue; }
-    if (takesValue.has(a) && args[i + 1] !== undefined) { val[a] = args[++i] as string; continue; }
-    return undefined;
-  }
-  return { val, flags };
-};
+const value = { type: "string" } as const;
+const flag = { type: "boolean" } as const;
 
 const num = (v: string | undefined) => {
   if (v === undefined) return undefined;
@@ -58,18 +48,13 @@ const main = async (argv: readonly string[]): Promise<number> => {
     return doctor({ home: homedir(), agentGh: "agent-gh", env: process.env, print: console.log });
   }
   if (cmd === "setup-repo") {
-    let repo: string | undefined;
-    let bot: string | undefined;
-    let approvals: number | undefined;
-    for (let i = 0; i < rest.length; i++) {
-      const a = rest[i] as string;
-      if (a === "--repo" && rest[i + 1] !== undefined) { repo = rest[++i]; continue; }
-      if (a === "--bot" && rest[i + 1] !== undefined) { bot = rest[++i]; continue; }
-      if (a === "--approvals" && rest[i + 1] !== undefined) { approvals = num(rest[++i]); continue; }
-      if (!a.startsWith("-") && repo === undefined) { repo = a; continue; }
-      console.error(USAGE);
-      return 1;
-    }
+    const { values, positionals } = parseArgs({
+      args: rest, allowPositionals: true, options: { repo: value, bot: value, approvals: value },
+    });
+    if (positionals.length > 1 || (positionals.length && values.repo !== undefined)) throw new Error(USAGE);
+    const repo = values.repo ?? positionals[0];
+    const bot = values.bot;
+    const approvals = num(values.approvals);
     return setupRepo(defaultSetupRepoIo(process.env), {
       ...(repo !== undefined ? { repo } : {}),
       ...(bot !== undefined ? { bot } : {}),
@@ -79,21 +64,25 @@ const main = async (argv: readonly string[]): Promise<number> => {
   if (cmd === "review" || cmd === "sweep") {
     const isSweep = cmd === "sweep" || rest[0] === "sweep";
     const args = rest[0] === "full" || rest[0] === "sweep" ? rest.slice(1) : rest;
-    const parsed = parseArgs(args);
-    if (!parsed) { console.error(USAGE); return 1; }
-    const effort = parsed.val["--effort"] as Effort | undefined;
+    const { values } = parseArgs({
+      args, options: {
+        pr: value, issue: value, base: value, reviewer: value, model: value, effort: value,
+        "no-post": flag, "no-checks": flag,
+      },
+    });
+    const effort = values.effort as Effort | undefined;
     if (effort && !EFFORTS.includes(effort)) throw new Error(`--effort must be one of ${EFFORTS.join(", ")}`);
-    const pr = num(parsed.val["--pr"]);
-    const issue = num(parsed.val["--issue"]);
+    const pr = num(values.pr);
+    const issue = num(values.issue);
     return review(defaultReviewIo(process.env), {
       ...(pr !== undefined ? { pr } : {}),
       ...(issue !== undefined ? { issue } : {}),
-      ...(parsed.val["--base"] ? { base: parsed.val["--base"] } : {}),
-      ...(parsed.val["--reviewer"] ? { reviewer: parsed.val["--reviewer"] } : {}),
-      ...(parsed.val["--model"] ? { model: parsed.val["--model"] } : {}),
+      ...(values.base ? { base: values.base } : {}),
+      ...(values.reviewer ? { reviewer: values.reviewer } : {}),
+      ...(values.model ? { model: values.model } : {}),
       ...(effort ? { effort } : {}),
-      ...(isSweep || parsed.flags.has("--no-post") ? { post: false } : {}),
-      ...(isSweep || parsed.flags.has("--no-checks") ? { checks: false } : {}),
+      post: !(isSweep || values["no-post"]),
+      checks: !(isSweep || values["no-checks"]),
     });
   }
   console.error(`agent-gh: unknown command ${cmd}\n${USAGE}`);

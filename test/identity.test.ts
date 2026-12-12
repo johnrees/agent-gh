@@ -40,12 +40,14 @@ test("sessionId and detectIdentity handle all harnesses", () => {
   });
 });
 
-test("reviewerEnv strips parent session vars while preserving reviewer auth/home config", () => {
+test("reviewerEnv drops parent sessions and billing overrides but keeps subscription login settings", () => {
   expect(reviewerEnv({
     PATH: "/bin", CODEX_HOME: "/custom/codex", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_OAUTH_TOKEN: "tok",
+    ANTHROPIC_API_KEY: "key", ANTHROPIC_AUTH_TOKEN: "tok", ANTHROPIC_BASE_URL: "url",
+    OPENAI_API_KEY: "key", CODEX_API_KEY: "key", GEMINI_API_KEY: "key", GOOGLE_API_KEY: "key",
     CLAUDECODE: "1", CLAUDE_CODE_CHILD_SESSION: "1", CODEX_THREAD_ID: "t",
     ANTIGRAVITY_AGENT: "1", ANTIGRAVITY_CSRF_TOKEN: "sec", AGENT_GH_MODEL: "gemini-4-neon",
   })).toEqual({
-    PATH: "/bin", CODEX_HOME: "/custom/codex", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CODE_OAUTH_TOKEN: "tok", MISE_QUIET: "1",
+    PATH: "/bin", CODEX_HOME: "/custom/codex", CLAUDE_CODE_OAUTH_TOKEN: "tok", MISE_QUIET: "1",
   });
 });

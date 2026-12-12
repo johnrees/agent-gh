@@ -1,6 +1,6 @@
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { detectIdentity, type Env, familyOfModel, reviewerEnv } from "./identity.ts";
 
 export const CONFIG_PATH = ".github/agent-review.json";
@@ -70,8 +70,8 @@ export const parseReviewConfig = (raw: string): ReviewConfig => {
     reviewers,
     effort,
     checks,
-    checksTimeoutMinutes: num(data.checks_timeout_minutes, "checks_timeout_minutes", 30, 1, 1440),
-    checksOutputLines: num(data.checks_output_lines, "checks_output_lines", 60, 0, 1000),
+    checksTimeoutMinutes: num(data.checks_timeout_minutes, "checks_timeout_minutes", DEFAULT_CONFIG.checksTimeoutMinutes, 1, 1440),
+    checksOutputLines: num(data.checks_output_lines, "checks_output_lines", DEFAULT_CONFIG.checksOutputLines, 0, 1000),
     ...(typeof data.checklist === "string" && data.checklist.trim() ? { checklist: data.checklist.trim() } : {}),
   };
 };
@@ -91,8 +91,7 @@ export const pickReviewer = (
     return apply(found);
   }
   const excluded = new Set(Array.isArray(authors) ? authors : authors ? [authors] : []);
-  const other = config.reviewers.filter((r) => !excluded.has(r.family));
-  const picked = other.find((r) => available(r.family));
+  const picked = config.reviewers.find((r) => !excluded.has(r.family) && available(r.family));
   if (!picked) throw new Error(`no installed cross-family reviewer available (authors: ${excluded.size ? [...excluded].join(", ") : "unknown"})`);
   return apply(picked);
 };
@@ -109,28 +108,25 @@ export const authorsFromCommits = (log: string): string[] => {
   return [...seen];
 };
 
-export const GEMINI_DIR = ".agent-gh-review";
-const GEMINI_ASK = `Read ${GEMINI_DIR}/prompt.md in this directory with your file tools and do what it says. You have no shell commands; do not try to run any.`;
-const AGY_CUSTOMIZATIONS = [".agents", ".agent", "_agents", "_agent"];
-const AGY_ROOT_RULES = ["AGENTS.md", "GEMINI.md"];
+const REVIEW_DIR = ".agent-gh-review";
+const FILE_PROMPT = `Read ${REVIEW_DIR}/prompt.md in this directory with your file tools and do what it says. You have no shell commands; do not try to run any.`;
+const CLAUDE_FLAGS = ["--restricted", "--safe-mode", "--strict-mcp-config"];
 
 export const reviewerCommand = (reviewer: Reviewer, effort: Effort, outFile: string, prompt: string): { readonly command: string[]; readonly stdin: string } => {
   if (reviewer.family === "codex") {
-    return { command: ["codex", "exec", "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, "-c", 'sandbox_mode="read-only"', "--ephemeral", "-o", outFile, "-"], stdin: prompt };
+    return { command: ["codex", "exec", "-m", reviewer.model, "-c", `model_reasoning_effort="${effort}"`, "-c", 'model_provider="openai"', "--sandbox", "read-only", "--ephemeral", "-o", outFile, "-"], stdin: prompt };
   }
   if (reviewer.family === "gemini") {
     const settings = JSON.stringify({ permissions: { allow: [], deny: ["command(*)", "write_file(*)", "mcp(*)", "read_url(*)", "execute_url(*)"] }, allowNonWorkspaceAccess: false });
-    return { command: ["agy", "--model", reviewer.model, "--effort", effort, "--mode", "plan", "--settings", settings, "-p", GEMINI_ASK], stdin: "" };
+    return { command: ["agy", "--model", reviewer.model, "--effort", effort, "--mode", "plan", "--disable-slash-commands", "--settings", settings, "-p", FILE_PROMPT], stdin: "" };
   }
   return {
     command: [
       "claude", "-p", "--model", reviewer.model, "--effort", effort,
-      "--restricted", "--tools", "Read,Grep,Glob,Bash",
-      "--allowedTools", "Bash(git diff:*),Bash(git log:*),Bash(git show:*)",
-      "--disallowedTools", "Bash(*--output*)",
+      ...CLAUDE_FLAGS, "--tools", "Read,Grep,Glob",
       "--permission-mode", "dontAsk", "--no-session-persistence",
     ],
-    stdin: prompt,
+    stdin: FILE_PROMPT,
   };
 };
 
@@ -176,42 +172,36 @@ export type ReviewIo = {
   readonly out: (text: string) => void;
 };
 
-/** Prepares a throwaway clone for `agy`: strips customizations, relocates root rule files (blocking `@[label](path)` outside-workspace includes and symlinks), and writes diff/log/prompt. */
-export const geminiWorkspace = async (io: Pick<ReviewIo, "git">, cwd: string, prompt: string, mergeBase: string, head: string): Promise<void> => {
-  for (const name of [...AGY_CUSTOMIZATIONS, GEMINI_DIR]) rmSync(join(cwd, name), { recursive: true, force: true });
-  const dir = join(cwd, GEMINI_DIR);
-  mkdirSync(dir, { recursive: true });
-  const moved: string[] = [];
-  for (const name of AGY_ROOT_RULES) {
-    const src = join(cwd, name);
-    let isFile = false;
-    try { isFile = lstatSync(src).isFile(); } catch { /* absent */ }
-    if (isFile) {
-      writeFileSync(join(dir, `repo-${name}`), readFileSync(src), { flag: "wx" });
-      moved.push(`- Root \`${name}\` (moved so agy does not load it as a rule): ${GEMINI_DIR}/repo-${name}`);
+/** Give shell-free reviewers a diff and log. Keep agy from loading repo rules and external includes. */
+export const prepareFileReview = async (io: Pick<ReviewIo, "git">, cwd: string, prompt: string, mergeBase: string, head: string, family: "claude" | "gemini"): Promise<void> => {
+  const dir = join(cwd, REVIEW_DIR);
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir);
+  const lines = ["You have no shell commands. Read precomputed git outputs from these files instead:"];
+  if (family === "gemini") {
+    for (const name of [".agents", ".agent", "_agents", "_agent"]) rmSync(join(cwd, name), { recursive: true, force: true });
+    for (const name of ["AGENTS.md", "GEMINI.md"]) {
+      const src = join(cwd, name);
+      if (lstatSync(src, { throwIfNoEntry: false })?.isFile()) {
+        renameSync(src, join(dir, `repo-${name}`));
+        lines.push(`- Root \`${name}\`: ${REVIEW_DIR}/repo-${name}`);
+      } else {
+        rmSync(src, { recursive: true, force: true });
+      }
     }
-    rmSync(src, { recursive: true, force: true });
   }
-  const outputs: [string, readonly string[]][] = [
+  const outputs = [
     ["diff.patch", ["diff", `${mergeBase}...${head}`]],
     ["log.txt", ["log", `${mergeBase}..${head}`]],
-  ];
-  const lines: string[] = [];
+  ] as const;
   for (const [file, args] of outputs) {
     const [cmd, ...rest] = args;
-    const text = await io.git(["-C", cwd, cmd as string, "--no-ext-diff", "--no-textconv", ...rest]);
-    if (text === undefined) throw new Error(`could not run git ${args.join(" ")} for gemini reviewer`);
+    const text = await io.git(["-C", cwd, cmd, "--no-ext-diff", "--no-textconv", ...rest]);
+    if (text === undefined) throw new Error(`could not run git ${args.join(" ")} for ${family} reviewer`);
     writeFileSync(join(dir, file), `${text}\n`, { flag: "wx" });
-    lines.push(`- \`git ${args.join(" ")}\`: ${GEMINI_DIR}/${file}`);
+    lines.push(`- \`git ${args.join(" ")}\`: ${REVIEW_DIR}/${file}`);
   }
-  const preamble = [
-    "You have no shell commands. Read precomputed git outputs from these files instead:",
-    ...lines,
-    ...moved,
-    "Read any other repository file with your file tools.",
-    "",
-  ];
-  writeFileSync(join(dir, "prompt.md"), `${[...preamble, prompt].join("\n")}\n`, { flag: "wx" });
+  writeFileSync(join(dir, "prompt.md"), `${lines.join("\n")}\n\n${prompt}\n`, { flag: "wx" });
 };
 
 /** Runs `use` inside a clean throwaway `git clone --shared` of `sha`, cleaning up the entire temp dir afterwards. */
@@ -261,27 +251,46 @@ export const spawnCheck = async (command: string, cwd: string, env: Env, timeout
   }
 };
 
+const capture = async (cmd: readonly string[], env: Env, cwd = process.cwd(), stdin?: string) => {
+  const c = Bun.spawn([...cmd], { cwd, env, stdin: stdin ? new Blob([stdin]) : "ignore", stdout: "pipe", stderr: "pipe" });
+  const [code, stdout, stderr] = await Promise.all([c.exited, new Response(c.stdout).text(), new Response(c.stderr).text()]);
+  return { code, stdout, stderr };
+};
+
+// Check the same login the reviewer will use, including credentials stored outside the shell.
+const checkLogin = async (bin: string, env: Env, cwd: string) => {
+  if (bin === "codex") {
+    const r = await capture([bin, "login", "status"], env, cwd);
+    if (r.code !== 0 || !/^Logged in using ChatGPT\s*$/m.test(r.stdout + "\n" + r.stderr)) {
+      throw new Error("Codex requires a ChatGPT login; check `codex login status`");
+    }
+  } else if (bin === "claude") {
+    const r = await capture([bin, ...CLAUDE_FLAGS, "auth", "status", "--json"], env, cwd);
+    const auth = r.code === 0 && JSON.parse(r.stdout);
+    if (!auth?.loggedIn || auth.authMethod !== "claude.ai" || auth.apiProvider !== "firstParty") {
+      throw new Error("Claude requires a claude.ai login; check `claude auth status`");
+    }
+  }
+};
+
 export const defaultReviewIo = (env: Env = process.env): ReviewIo => ({
   env,
   git: async (args) => {
     try {
-      const c = Bun.spawn(["git", ...args], { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-      const [code, out] = await Promise.all([c.exited, new Response(c.stdout).text()]);
-      return code === 0 ? out.trim() : undefined;
+      const r = await capture(["git", ...args], env);
+      return r.code === 0 ? r.stdout.trim() : undefined;
     } catch { return undefined; }
   },
   gh: async (args, stdin) => {
-    try {
-      const c = Bun.spawn(["gh", ...args], { stdin: stdin === undefined ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
-      const [code, stdout, stderr] = await Promise.all([c.exited, new Response(c.stdout).text(), new Response(c.stderr).text()]);
-      return { code, stdout, stderr };
-    } catch { return { code: 127, stdout: "", stderr: "gh not found on PATH" }; }
+    try { return await capture(["gh", ...args], env, undefined, stdin); }
+    catch { return { code: 127, stdout: "", stderr: "gh not found on PATH" }; }
   },
   available: (f) => Bun.which(REVIEWER_BINS[f]) !== null,
   runCheck: (cmd, cwd, timeoutMs, extra) => spawnCheck(cmd, cwd, env, timeoutMs, extra),
   runReviewer: async (cmd, stdin, cwd) => {
-    const c = Bun.spawn([...cmd], { cwd, env: reviewerEnv(env), stdin: stdin === "" ? "ignore" : new Blob([stdin]), stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([c.exited, new Response(c.stdout).text(), new Response(c.stderr).text()]);
+    const clean = reviewerEnv(env);
+    await checkLogin(cmd[0]!, clean, cwd);
+    const { code, stdout, stderr } = await capture(cmd, clean, cwd, stdin);
     if (code !== 0 && stderr.trim()) {
       const log = join(mkdtempSync(join(tmpdir(), "agent-gh-reviewer-")), "stderr.log");
       writeFileSync(log, stderr);
@@ -312,15 +321,16 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   if (!head) throw new Error("not in a git repository");
 
   let pr: { readonly number: number; readonly title: string; readonly body: string; readonly state: string; readonly base: string; readonly head: string; readonly repo?: string; readonly issueRef?: string } | undefined;
-  const prRes = await io.gh(["pr", "view", ...(options.pr !== undefined ? [String(options.pr)] : []), "--json", "number,title,body,state,url,baseRefName,headRefOid,closingIssuesReferences"]);
-  if (prRes.code === 0 && prRes.stdout.trim()) {
+  const local = options.post === false && options.pr === undefined;
+  const prRes = local ? undefined : await io.gh(["pr", "view", ...(options.pr !== undefined ? [String(options.pr)] : []), "--json", "number,title,body,state,url,baseRefName,headRefOid,closingIssuesReferences"]);
+  if (prRes?.code === 0 && prRes.stdout.trim()) {
     const d = JSON.parse(prRes.stdout) as Record<string, unknown>;
     const issues = Array.isArray(d.closingIssuesReferences) ? (d.closingIssuesReferences as Record<string, unknown>[]) : [];
     const repo = typeof d.url === "string" ? /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+/.exec(d.url)?.[1] : undefined;
     const issueRef = typeof issues[0]?.url === "string" ? issues[0].url : typeof issues[0]?.number === "number" ? String(issues[0].number) : undefined;
     pr = { number: Number(d.number), title: String(d.title ?? ""), body: String(d.body ?? ""), state: String(d.state ?? "OPEN"), base: String(d.baseRefName ?? ""), head: String(d.headRefOid ?? ""), ...(repo ? { repo } : {}), ...(issueRef ? { issueRef } : {}) };
   } else if (options.pr !== undefined) {
-    throw new Error(`could not read PR #${options.pr}: ${prRes.stderr.trim()}`);
+    throw new Error(`could not read PR #${options.pr}: ${prRes?.stderr.trim()}`);
   }
 
   if (options.post !== false && pr && pr.state !== "OPEN") {
@@ -368,6 +378,10 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   const mergeBase = await io.git(["merge-base", head, baseCommit]);
   if (!mergeBase) throw new Error(`${head.slice(0, 8)} shares no history with ${baseRef}`);
 
+  if (mergeBase === head || await io.git(["diff", "--no-ext-diff", "--no-textconv", "--name-only", mergeBase, head]) === "") {
+    throw new Error("no committed changes to review; check --base or commit your changes first");
+  }
+
   // Read config strictly from immutable trusted baseCommit (never untrusted HEAD or mutable FETCH_HEAD).
   const cfgText = await io.git(["show", `${baseCommit}:${CONFIG_PATH}`]);
   const config = cfgText !== undefined ? parseReviewConfig(cfgText) : DEFAULT_CONFIG;
@@ -405,31 +419,24 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
         if (r.timedOut || r.code !== 0) {
           checksOk = false;
           checksNote = r.timedOut ? `timed out (\`${cmd}\` after ${config.checksTimeoutMinutes}m)` : `failed (\`${cmd}\`, exit ${r.code})`;
-          checksTail = config.checksOutputLines > 0 ? combined.trimEnd().split("\n").slice(-config.checksOutputLines).join("\n") : "";
-          return;
+          break;
         }
       }
-      checksNote = "passed";
+      if (checksOk) checksNote = "passed";
       checksTail = config.checksOutputLines > 0 ? combined.trimEnd().split("\n").slice(-config.checksOutputLines).join("\n") : "";
     }, cloneBase);
   }
 
   io.print(`agent-gh: checks ${checksNote}; ${reviewer.model} (${reviewer.family}, ${effort}) reviewing${pr ? ` PR #${pr.number}` : ""}`);
   const prompt = reviewPrompt({ mergeBase, head, checksNote, checksTail, ...(config.checklist ? { checklist: config.checklist } : {}), ...(pr ? { pr } : {}), ...(issue ? { issue } : {}) });
-  const tmp = io.tempDir();
-  let body: string;
-  try {
-    const outFile = join(tmp, "review.md");
+  const body = await inClone(io, head, async (cwd) => {
+    const outFile = join(dirname(cwd), "review.md");
+    if (reviewer.family !== "codex") await prepareFileReview(io, cwd, prompt, mergeBase, head, reviewer.family);
     const { command, stdin } = reviewerCommand(reviewer, effort, outFile, prompt);
-    const res = await inClone(io, head, async (cwd) => {
-      if (reviewer.family === "gemini") await geminiWorkspace(io, cwd, prompt, mergeBase, head);
-      return io.runReviewer(command, stdin, cwd);
-    }, cloneBase);
+    const res = await io.runReviewer(command, stdin, cwd);
     if (res.code !== 0) throw new Error(`the ${reviewer.family} reviewer exited with ${res.code}`);
-    body = (reviewer.family === "codex" ? io.readFile(outFile) : res.stdout).trim();
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
+    return (reviewer.family === "codex" ? io.readFile(outFile) : res.stdout).trim();
+  }, cloneBase);
 
   const verdict = parseVerdict(body);
   if (postPr) {
