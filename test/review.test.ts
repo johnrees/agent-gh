@@ -5,7 +5,7 @@ import { join } from "node:path";
 import {
   authorsFromCommits,
   DEFAULT_CONFIG,
-  geminiWorkspace,
+  prepareFileReview,
   parseReviewConfig,
   parseVerdict,
   pickReviewer,
@@ -67,10 +67,11 @@ test("pickReviewer, authorsFromCommits, and parseVerdict", () => {
 });
 
 test("reviewerCommand is strictly read-only for codex, claude, and hardened agy (never --agent)", () => {
-  expect(reviewerCommand({ family: "codex", model: "gpt-6.2-sol" }, "high", "out.md", "p").command).toContain('sandbox_mode="read-only"');
+  expect(reviewerCommand({ family: "codex", model: "gpt-6.2-sol" }, "high", "out.md", "p").command).toContain("read-only");
   const claude = reviewerCommand({ family: "claude", model: "claude-opus-5-5" }, "high", "out.md", "p");
-  expect(claude.command[claude.command.indexOf("--allowedTools") + 1]).toBe("Bash(git diff:*),Bash(git log:*),Bash(git show:*)");
-  expect(claude.command[claude.command.indexOf("--disallowedTools") + 1]).toBe("Bash(*--output*)");
+  expect(claude.command[claude.command.indexOf("--tools") + 1]).toBe("Read,Grep,Glob");
+  expect(claude.command).toContain("--strict-mcp-config");
+  expect(claude.stdin).toContain(".agent-gh-review/prompt.md");
   const gemini = reviewerCommand({ family: "gemini", model: "gemini-4-neon" }, "xhigh", "out.md", "p");
   expect(gemini.command).not.toContain("--agent");
   expect(gemini.command[gemini.command.indexOf("--settings") + 1]).toBe(
@@ -79,7 +80,7 @@ test("reviewerCommand is strictly read-only for codex, claude, and hardened agy 
   expect(gemini.stdin).toBe("");
 });
 
-test("geminiWorkspace strips customizations, relocates root rule files, and blocks symlink traversal", async () => {
+test("prepareFileReview strips customizations, relocates root rule files, and blocks symlink traversal", async () => {
   const repo = makeRepo();
   const base = repo.commit("a.txt", "a\n", "first");
   mkdirSync(join(repo.dir, ".agents"));
@@ -89,7 +90,7 @@ test("geminiWorkspace strips customizations, relocates root rule files, and bloc
   repo.gitSync(["add", ".agents", "AGENTS.md", "GEMINI.md"]);
   const head = repo.commit("a.txt", "b\n", "second");
 
-  await geminiWorkspace({ git: repo.git }, repo.dir, "PROMPT", base, head);
+  await prepareFileReview({ git: repo.git }, repo.dir, "PROMPT", base, head, "gemini");
   expect(existsSync(join(repo.dir, ".agents"))).toBe(false);
   expect(existsSync(join(repo.dir, "AGENTS.md"))).toBe(false);
   expect(existsSync(join(repo.dir, "GEMINI.md"))).toBe(false);
@@ -103,12 +104,12 @@ test("geminiWorkspace strips customizations, relocates root rule files, and bloc
   rmSync(dir, { recursive: true });
   symlinkSync(outside, dir);
   symlinkSync(secret, join(repo.dir, "AGENTS.md"));
-  await geminiWorkspace({ git: repo.git }, repo.dir, "AGAIN", base, head);
+  await prepareFileReview({ git: repo.git }, repo.dir, "AGAIN", base, head, "gemini");
   expect(readdirSync(outside)).toEqual(["secret.txt"]);
   expect(existsSync(join(dir, "repo-AGENTS.md"))).toBe(false);
 });
 
-test("review runs checks, posts via gh pr review, blocks --base when posting, ignores untrusted HEAD config, handles HEAD~N, and cleans temp dirs", async () => {
+test("review posts a commit-pinned comment, blocks --base when posting, ignores untrusted HEAD config, handles HEAD~N, and cleans temp dirs", async () => {
   const repo = makeRepo();
   const base = repo.commit("a.txt", "one\n", "base");
   repo.gitSync(["checkout", "-q", "-b", "feat"]);
@@ -156,8 +157,8 @@ test("review runs checks, posts via gh pr review, blocks --base when posting, ig
     out: (t) => { stdout += t; },
   };
 
-  await expect(review(io, { base: "main" })).rejects.toThrow("--base cannot be used when posting");
-  expect(await review(io)).toBe(0);
+  await expect(review(io, { base: "main", post: true })).rejects.toThrow("--base cannot be used when posting");
+  expect(await review(io, { post: true })).toBe(0);
   expect(ran[0]?.cmd[0]).toBe("codex");
   expect(posted).toHaveLength(1);
   const payload = JSON.parse(posted[0]?.body ?? "{}") as { commit_id?: string; event?: string; body?: string };
@@ -180,6 +181,11 @@ test("review runs checks, posts via gh pr review, blocks --base when posting, ig
   expect(ran[1]?.cmd[0]).toBe("agy");
   expect(ran[1]?.prepared).toContain(".agent-gh-review/diff.patch");
   expect(posted).toHaveLength(1);
+  const changedHead = { ...io, runReviewer: async (...args: Parameters<ReviewIo["runReviewer"]>) => {
+    repo.commit("a.txt", "new work", "concurrent commit");
+    return io.runReviewer(...args);
+  } };
+  await expect(review(changedHead)).rejects.toThrow("HEAD changed during review");
   expect(temps.every((d) => !existsSync(d))).toBe(true);
 });
 
@@ -216,7 +222,7 @@ test("review falls back to SSH on pr.repo (never origin), uses an isolated fetch
     out: () => {},
   };
 
-  expect(await review(io, { post: false })).toBe(0);
+  expect(await review(io, { pr: 7 })).toBe(0);
   const fetches = gitCalls.filter((c) => c[0] === "fetch");
   expect(fetches.map((c) => c[3])).toEqual(["https://github.com/johnrees/private.git", "git@github.com:johnrees/private.git"]);
   expect(fetches[0]?.[4]).toMatch(/^\+refs\/heads\/main:refs\/agent-gh\/base-/);
@@ -233,4 +239,61 @@ test("spawnCheck exits cleanly when a check leaves a background child holding st
   expect(res.code).toBe(0);
   expect(res.timedOut).toBe(false);
   expect(res.output).toContain("done");
+});
+
+test("local reviews skip GitHub, strip API overrides and require account logins", () => {
+  const repo = makeRepo();
+  const script = (bin: string, body: string) => writeFileSync(join(repo.dir, bin), `#!/bin/sh\nset -e\n${body}\n`, { mode: 0o755 });
+  const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args], {
+    cwd: join(repo.dir, ".github"),
+    env: {
+      HOME: repo.dir, PATH: `${repo.dir}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1",
+      ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake", CODEX_API_KEY: "fake",
+    },
+    stdout: "pipe", stderr: "pipe",
+  });
+  try {
+    mkdirSync(join(repo.dir, ".github"));
+    writeFileSync(join(repo.dir, ".github/agent-review.json"), JSON.stringify({ checks: ['touch "$HOME/checked"'] }));
+    repo.gitSync(["config", "diff.relative", "true"]);
+    repo.gitSync(["add", ".github"]);
+    repo.commit("a.txt", "one\n", "base");
+    repo.gitSync(["checkout", "-q", "-b", "feat"]);
+    script("gh", "touch \"$HOME/gh-called\"");
+    expect(run("sweep").stderr.toString()).toContain("no committed changes");
+
+    repo.commit("a.txt", "two\n", "feature\n\nAgent-Harness: codex");
+    script("claude", `
+      test -z "$ANTHROPIC_API_KEY"
+      case "$*" in
+        *"auth status"*) echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}' ;;
+        *) grep -q '^+two' .agent-gh-review/diff.patch
+           grep -q 'feature' .agent-gh-review/log.txt
+           echo 'VERDICT: approve' ;;
+      esac`);
+    expect(run("sweep").stdout.toString()).toBe("VERDICT: approve\n");
+    expect(existsSync(join(repo.dir, "checked"))).toBe(false);
+    expect(run("review").exitCode).toBe(0);
+    expect(run("sweep", "--post").exitCode).toBe(1);
+    expect(run("review", "--post", "--no-post").exitCode).toBe(1);
+    expect(existsSync(join(repo.dir, "checked"))).toBe(true);
+    script("claude", `echo '{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}'`);
+    expect(run("sweep").stderr.toString()).toContain("claude.ai login");
+
+    script("claude", "echo malformed");
+    expect(run("sweep").stderr.toString()).toContain("claude.ai login");
+    script("codex", "echo 'Logged in using an API key' >&2");
+    expect(run("sweep", "--reviewer", "codex").stderr.toString()).toContain("ChatGPT login");
+    script("codex", `
+      test -z "$OPENAI_API_KEY$CODEX_API_KEY"
+      if [ "$1" = login ]; then echo "Logged in using ChatGPT" >&2; exit 0; fi
+      while [ "$1" != -o ]; do shift; done
+      echo 'VERDICT: approve' > "$2"`);
+    expect(run("sweep", "--reviewer", "codex").stdout.toString()).toBe("VERDICT: approve\n");
+    repo.commit("a.txt", "one\n", "revert");
+    expect(run("sweep").stderr.toString()).toContain("no committed changes");
+    expect(existsSync(join(repo.dir, "gh-called"))).toBe(false);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
 });
