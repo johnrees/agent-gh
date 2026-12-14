@@ -33,6 +33,8 @@ The runner strips common API keys and provider overrides. It requires a ChatGPT 
 
 Optionally add [`.github/agent-review.json`](.github/agent-review.json) to the base branch. Checks run against the reviewed commit in a separate clone with your user permissions. Only run checks on code you trust.
 
+Checks use the same environment filtering as reviewers. They don't inherit `ANTHROPIC_*`, `OPENAI_*`, `CLAUDE_CODE_USE_*`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY` or `GOOGLE_GENAI_USE_VERTEXAI`. Run tests that require those variables separately.
+
 ```sh
 agent-gh review --pr 42          # include PR context, keep the result local
 agent-gh review --pr 42 --post   # also post a review comment

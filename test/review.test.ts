@@ -260,12 +260,18 @@ const makeCliRepo = () => {
 test("local reviews skip GitHub, strip API overrides and require account logins", () => {
   const { repo, script, run } = makeCliRepo();
   try {
-    writeFileSync(join(repo.dir, ".github/agent-review.json"), JSON.stringify({ checks: ['touch "$HOME/checked"'] }));
+    const checks = [
+      'test -z "$ANTHROPIC_API_KEY$OPENAI_API_KEY$CODEX_API_KEY$GEMINI_API_KEY$GOOGLE_API_KEY$GOOGLE_GENAI_USE_VERTEXAI"',
+      'touch "$HOME/checked"',
+    ];
+    writeFileSync(join(repo.dir, ".github/agent-review.json"), JSON.stringify({ checks }));
     repo.gitSync(["config", "diff.relative", "true"]);
     repo.gitSync(["add", ".github"]);
     repo.commit("a.txt", "one\n", "base");
     repo.gitSync(["checkout", "-q", "-b", "feat"]);
     script("gh", "touch \"$HOME/gh-called\"");
+    expect(run("review", "--help").stdout.toString()).toContain("agent-gh review");
+    expect(run("sweep", "-h").stdout.toString()).toContain("agent-gh sweep");
     expect(run("sweep").stderr.toString()).toContain("no committed changes");
 
     repo.commit("a.txt", "two\n", "feature\n\nAgent-Harness: codex");

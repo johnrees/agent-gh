@@ -27,7 +27,11 @@ const num = (v: string | undefined) => {
 
 const main = async (argv: readonly string[]): Promise<number> => {
   const [cmd, ...rest] = argv;
-  if (!cmd || cmd === "-h" || cmd === "--help") { console.log(USAGE); return 0; }
+  if (!cmd || cmd === "-h" || cmd === "--help" ||
+      (["review", "sweep", "setup-repo"].includes(cmd) && rest.length === 1 && (rest[0] === "-h" || rest[0] === "--help"))) {
+    console.log(USAGE);
+    return 0;
+  }
   if (cmd === "-v" || cmd === "--version") { console.log(`agent-gh ${VERSION}`); return 0; }
 
   if (cmd === "commit-msg" || (cmd === "guard" && rest[0] === "commit-msg")) {
