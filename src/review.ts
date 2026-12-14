@@ -111,6 +111,7 @@ export const authorsFromCommits = (log: string): string[] => {
 const REVIEW_DIR = ".agent-gh-review";
 const FILE_PROMPT = `Read ${REVIEW_DIR}/prompt.md in this directory with your file tools and do what it says. You have no shell commands; do not try to run any.`;
 const CLAUDE_FLAGS = ["--restricted", "--safe-mode", "--strict-mcp-config"];
+const reviewDiff = (base: string, head: string) => ["diff", "--ignore-submodules=none", `${base}...${head}`] as const;
 
 export const reviewerCommand = (reviewer: Reviewer, effort: Effort, outFile: string, prompt: string): { readonly command: string[]; readonly stdin: string } => {
   if (reviewer.family === "codex") {
@@ -142,7 +143,7 @@ export const reviewPrompt = (input: {
   input.pr
     ? `Review PR #${input.pr.number}${input.issue ? ` against issue #${input.issue.number}` : ""}.`
     : `Review the changes from ${input.mergeBase.slice(0, 8)} to ${input.head.slice(0, 8)}.`,
-  `Inspect \`git diff ${input.mergeBase}...${input.head}\` and \`git log ${input.mergeBase}..${input.head}\`. Read any repository files you need.`,
+  `Inspect \`git ${reviewDiff(input.mergeBase, input.head).join(" ")}\` and \`git log ${input.mergeBase}..${input.head}\`. Read any repository files you need.`,
   ...(input.checklist ? [`Apply relevant sections of ${input.checklist}.`] : []),
   "Start your reply with exactly one line: `VERDICT: approve` or `VERDICT: changes_requested` (request changes only for P0–P2 issues).",
   "Then list concrete findings (file:line, priority P0–P3, scenario and wrong result), or say no blocking defects found. You are read-only: do not edit, build, or run tests.",
@@ -191,7 +192,7 @@ export const prepareFileReview = async (io: Pick<ReviewIo, "git">, cwd: string, 
     }
   }
   const outputs = [
-    ["diff.patch", ["diff", `${mergeBase}...${head}`]],
+    ["diff.patch", reviewDiff(mergeBase, head)],
     ["log.txt", ["log", `${mergeBase}..${head}`]],
   ] as const;
   for (const [file, args] of outputs) {
@@ -270,6 +271,11 @@ const checkLogin = async (bin: string, env: Env, cwd: string) => {
     try { auth = JSON.parse(r.stdout); } catch { /* unrecognized output is not proof of login */ }
     if (r.code !== 0 || !isObj(auth) || auth.loggedIn !== true || auth.authMethod !== "claude.ai" || auth.apiProvider !== "firstParty") {
       throw new Error("Claude requires a claude.ai login; check `claude auth status`");
+    }
+  } else if (bin === "agy") {
+    const r = await capture([bin, "login", "--status"], env, cwd);
+    if (r.code !== 0 || !/^Signed in as .+ \(Google OAuth\)\.?\s*$/m.test(r.stdout + "\n" + r.stderr)) {
+      throw new Error("Gemini requires a Google OAuth login; check `agy login --status`");
     }
   }
 };
@@ -375,12 +381,18 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
   const mergeBase = await io.git(["merge-base", head, baseCommit]);
   if (!mergeBase) throw new Error(`${head.slice(0, 8)} shares no history with ${baseRef}`);
 
-  if (mergeBase === head || await io.git(["diff", "--no-relative", "--no-ext-diff", "--no-textconv", "--name-only", mergeBase, head, "--"]) === "") {
+  // Compare entire committed trees, independent of the current directory and Git's diff settings.
+  const trees = (await io.git(["rev-parse", `${mergeBase}^{tree}`, `${head}^{tree}`]))?.split("\n");
+  if (trees?.length !== 2) throw new Error("could not compare committed trees");
+  if (trees[0] === trees[1]) {
     throw new Error("no committed changes to review; check --base or commit your changes first");
   }
 
   // Read config strictly from immutable trusted baseCommit (never untrusted HEAD or mutable FETCH_HEAD).
   const cfgText = await io.git(["show", `${baseCommit}:${CONFIG_PATH}`]);
+  if (cfgText === undefined && await io.git(["ls-tree", "--full-tree", "--name-only", baseCommit, "--", CONFIG_PATH]) !== "") {
+    throw new Error(`could not read ${CONFIG_PATH} from ${baseCommit.slice(0, 8)}`);
+  }
   const config = cfgText !== undefined ? parseReviewConfig(cfgText) : DEFAULT_CONFIG;
   const effort = options.effort ?? config.effort;
 
@@ -396,7 +408,8 @@ export const review = async (io: ReviewIo, options: ReviewOptions = {}): Promise
     }
   }
 
-  const log = (await io.git(["log", "--format=%(trailers:key=Agent-Model,valueonly,separator=%x1f)%x1d%(trailers:key=Agent-Harness,valueonly,separator=%x1f)%x1e", `${mergeBase}..${head}`])) ?? "";
+  const log = await io.git(["log", "--format=%(trailers:key=Agent-Model,valueonly,separator=%x1f)%x1d%(trailers:key=Agent-Harness,valueonly,separator=%x1f)%x1e", `${mergeBase}..${head}`]);
+  if (log === undefined) throw new Error("could not read commit authors for review");
   const commitAuthors = authorsFromCommits(log);
   const sessionFamily = detectIdentity(io.env)?.family;
   const authors = commitAuthors.length > 0 ? commitAuthors : sessionFamily ? [sessionFamily] : [];

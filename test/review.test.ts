@@ -241,19 +241,25 @@ test("spawnCheck exits cleanly when a check leaves a background child holding st
   expect(res.output).toContain("done");
 });
 
-test("local reviews skip GitHub, strip API overrides and require account logins", () => {
+const makeCliRepo = () => {
   const repo = makeRepo();
+  mkdirSync(join(repo.dir, ".github"));
   const script = (bin: string, body: string) => writeFileSync(join(repo.dir, bin), `#!/bin/sh\nset -e\n${body}\n`, { mode: 0o755 });
   const run = (...args: string[]) => Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/main.ts"), ...args], {
     cwd: join(repo.dir, ".github"),
     env: {
       HOME: repo.dir, PATH: `${repo.dir}:/usr/bin:/bin`, GIT_CONFIG_NOSYSTEM: "1",
       ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake", CODEX_API_KEY: "fake",
+      GEMINI_API_KEY: "fake", GOOGLE_API_KEY: "fake", GOOGLE_GENAI_USE_VERTEXAI: "1",
     },
     stdout: "pipe", stderr: "pipe",
   });
+  return { repo, script, run };
+};
+
+test("local reviews skip GitHub, strip API overrides and require account logins", () => {
+  const { repo, script, run } = makeCliRepo();
   try {
-    mkdirSync(join(repo.dir, ".github"));
     writeFileSync(join(repo.dir, ".github/agent-review.json"), JSON.stringify({ checks: ['touch "$HOME/checked"'] }));
     repo.gitSync(["config", "diff.relative", "true"]);
     repo.gitSync(["add", ".github"]);
@@ -293,6 +299,55 @@ test("local reviews skip GitHub, strip API overrides and require account logins"
     repo.commit("a.txt", "one\n", "revert");
     expect(run("sweep").stderr.toString()).toContain("no committed changes");
     expect(existsSync(join(repo.dir, "gh-called"))).toBe(false);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("Gemini checks Google OAuth before reviewing a submodule-only change hidden by Git", () => {
+  const { repo, script, run } = makeCliRepo();
+  try {
+    const v1 = repo.commit("a.txt", "one", "first");
+    const v2 = repo.commit("a.txt", "two", "second");
+    repo.gitSync(["update-index", "--add", "--cacheinfo", `160000,${v1},lib`]);
+    repo.commit(".gitmodules", '[submodule "lib"]\npath = lib\nurl = ./lib.git\nignore = all\n', "base");
+    repo.gitSync(["checkout", "-q", "-b", "feat"]);
+    repo.gitSync(["update-index", "--cacheinfo", `160000,${v2},lib`]);
+    repo.gitSync(["commit", "-qm", "upgrade lib"]);
+    expect(repo.gitSync(["diff", "main", "HEAD"])).toBe("");
+
+    const sweep = () => run("sweep", "--reviewer", "gemini");
+    const agy = (status: string) => script("agy", `
+      test -z "$GEMINI_API_KEY$GOOGLE_API_KEY$GOOGLE_GENAI_USE_VERTEXAI"
+      if [ "$*" = "login --status" ]; then ${status}; exit 0; fi
+      touch "$HOME/reviewed"
+      grep -q '^+Subproject commit ${v2}' .agent-gh-review/diff.patch
+      echo 'VERDICT: approve'`);
+    agy("echo 'Signed in as test@example.com (API key).'");
+    expect(sweep().stderr.toString()).toContain("Google OAuth login");
+    agy("echo 'Signed in as test@example.com (Google OAuth).'; exit 1");
+    expect(sweep().stderr.toString()).toContain("Google OAuth login");
+    expect(existsSync(join(repo.dir, "reviewed"))).toBe(false);
+    agy("echo 'Signed in as test@example.com (Google OAuth).'");
+    expect(sweep().exitCode).toBe(0);
+  } finally {
+    rmSync(repo.dir, { recursive: true, force: true });
+  }
+});
+
+test("Git errors cannot silently skip configured checks or author detection", () => {
+  const { repo, script, run } = makeCliRepo();
+  try {
+    const beforeConfig = repo.commit("a.txt", "initial", "initial");
+    repo.commit(".github/agent-review.json", '{"checks":["exit 42"]}', "base");
+    repo.gitSync(["checkout", "-q", "-b", "feat"]);
+    repo.commit("a.txt", "change", "feature");
+    script("claude", 'touch "$HOME/reviewer-called"');
+    repo.gitSync(["config", "diff.algorithm", "invalid"]);
+    expect(run("review").stderr.toString()).toContain("could not read .github/agent-review.json");
+    expect(run("review", "--base", beforeConfig).stderr.toString()).toContain("could not read commit authors");
+    expect(run("review", "--base", "HEAD").stderr.toString()).toContain("no committed changes");
+    expect(existsSync(join(repo.dir, "reviewer-called"))).toBe(false);
   } finally {
     rmSync(repo.dir, { recursive: true, force: true });
   }

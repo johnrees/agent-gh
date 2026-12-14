@@ -25,9 +25,9 @@ By default, agent-gh picks the first installed reviewer outside the author famil
 | --- | --- |
 | codex | `codex login status` |
 | claude | `claude auth status` |
-| gemini | `agy usage` |
+| gemini | `agy login --status`, `agy usage` |
 
-The runner strips common API keys and provider overrides. It requires a ChatGPT login for Codex and a claude.ai login for Claude. Gemini uses the local Antigravity account. Check your plan limits and paid overage settings separately.
+The runner strips common API keys and provider overrides. It requires a ChatGPT login for Codex, a claude.ai login for Claude and a Google OAuth login for Gemini. Check your plan limits and paid overage settings separately.
 
 ## Checks and GitHub
 
