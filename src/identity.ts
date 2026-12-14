@@ -74,9 +74,10 @@ export const detectIdentity = (env: Env): Identity | undefined => {
   return { harness, ...(family ? { family } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(session ? { session } : {}) };
 };
 
-// Strip only parent session markers — preserve auth/config vars like CODEX_HOME, CLAUDE_CODE_USE_BEDROCK, CLAUDE_CODE_OAUTH_TOKEN.
-const DROP_PREFIXES = ["AGENT_GH_", "ANTIGRAVITY_"];
+// Keep CLI login locations, but never forward parent sessions or API billing overrides.
+const DROP_PREFIXES = ["AGENT_GH_", "ANTIGRAVITY_", "ANTHROPIC_", "OPENAI_", "CLAUDE_CODE_USE_"];
 const DROP_EXACT = new Set([
+  "CODEX_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
   "CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_SESSION_ID", "CLAUDE_EFFORT",
   "CODEX_THREAD_ID", "CODEX_SESSION_ID", "PI_SESSION_ID", "PI_SESSION_FILE",
   "PI_MODEL", "PI_PROVIDER", "PI_REASONING_LEVEL", "OPENCODE_TERMINAL",
